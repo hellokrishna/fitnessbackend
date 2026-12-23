@@ -158,6 +158,9 @@ class ClientController extends Controller
         $client->update($request->validate([
             'timezone' => 'required|timezone', 'weight_unit' => 'required|in:kg,lb',
             'preferences' => 'nullable|string|max:2000', 'limitations' => 'nullable|string|max:2000',
+            // Optional: sent only by screens that ask for them, so other saves leave them alone.
+            'date_of_birth' => 'sometimes|nullable|date_format:Y-m-d|after:1900-01-01|before:today',
+            'gender' => 'sometimes|nullable|in:female,male,other',
         ]));
 
         return $client;

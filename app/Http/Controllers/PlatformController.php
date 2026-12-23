@@ -119,6 +119,8 @@ class PlatformController extends Controller
         if ($user->role === 'trainer') {
             DB::table('invitations')->where('trainer_id', $profile->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
             $profile->update(['display_name' => 'Closed account', 'bio' => null, 'specialties' => null, 'experience' => null, 'listed' => false]);
+        } else {
+            $profile->forceFill(['date_of_birth' => null, 'gender' => null])->save();
         }
         if ($user->photo_path) {
             Storage::disk('local')->delete($user->photo_path);

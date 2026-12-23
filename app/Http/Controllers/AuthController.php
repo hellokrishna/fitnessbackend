@@ -176,8 +176,11 @@ class AuthController extends Controller
 
     public function verify(Request $request, string $id, string $hash)
     {
-        $user = User::findOrFail($id);
-        abort_unless(hash_equals(sha1($user->getEmailForVerification()), $hash), 403);
+        // People open this from their inbox, so a stale link goes back to the app instead of an error page.
+        $user = $request->hasValidSignature(false) ? User::find($id) : null;
+        if (! $user || ! hash_equals(sha1($user->getEmailForVerification()), $hash)) {
+            return redirect(config('nexis.frontend_url').'/login?verify=expired');
+        }
         if (! $user->hasVerifiedEmail()) {
             $user->markEmailAsVerified();
         }
@@ -213,6 +216,10 @@ class AuthController extends Controller
         $data = $request->validate(['token' => 'required', 'email' => 'required|email', 'password' => ['required', 'confirmed', PasswordRule::min(10)]]);
         $status = Password::reset($data, function (User $user, string $password) {
             $user->forceFill(['password' => $password, 'remember_token' => Str::random(60)])->save();
+            // Opening the emailed link proves the address belongs to them.
+            if (! $user->hasVerifiedEmail()) {
+                $user->markEmailAsVerified();
+            }
             DB::table('sessions')->where('user_id', $user->id)->delete();
             \App\Models\PushSubscription::where('user_id', $user->id)->delete();
             // A reset is how someone takes an account back, so devices added by anyone else must go too.
@@ -259,7 +266,7 @@ class AuthController extends Controller
         }
         if ($user->role === 'client') {
             $rel = Relationship::with('trainer')->where('client_id', $user->client->id)->where('status', 'active')->first();
-            $data['client'] = $user->client->only(['id', 'timezone', 'weight_unit', 'preferences', 'limitations']);
+            $data['client'] = $user->client->only(['id', 'timezone', 'weight_unit', 'preferences', 'limitations', 'date_of_birth', 'gender']);
             $data['connection'] = $rel ? ['id' => $rel->id, 'trainer_name' => $rel->trainer->display_name, 'trainer_photo' => $rel->trainer->user->photoUrl()] : null;
             $data['features'] = $rel ? $enabled($rel->trainer) : [];
         }

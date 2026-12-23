@@ -26,7 +26,7 @@ Route::prefix('v1')->group(function () {
         Route::get('invitations/{token}/preview', [ClientController::class, 'previewInvite']);
     });
     Route::get('public/trainers/{trainer}/packages', [GrowthController::class, 'publicPackages'])->middleware('throttle:api');
-    Route::get('auth/verify/{id}/{hash}', [AuthController::class, 'verify'])->middleware('signed:relative')->name('verification.verify');
+    Route::get('auth/verify/{id}/{hash}', [AuthController::class, 'verify'])->middleware('throttle:api')->name('verification.verify'); // the signature is checked in the controller
 
     Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::get('me', [AuthController::class, 'me']);

@@ -177,6 +177,32 @@ class RegressionTest extends TestCase
         $this->assertSame(0, \App\Models\PushSubscription::where('user_id', $user->id)->count());
     }
 
+    public function test_a_bad_verification_link_goes_back_to_the_app(): void
+    {
+        $user = $this->user('client');
+        $user->forceFill(['email_verified_at' => null])->save();
+
+        $this->get("/api/v1/auth/verify/{$user->id}/".sha1($user->email).'?signature=wrong')
+            ->assertRedirect(config('nexis.frontend_url').'/login?verify=expired');
+        $this->assertFalse($user->fresh()->hasVerifiedEmail());
+
+        $this->get(\Illuminate\Support\Facades\URL::temporarySignedRoute('verification.verify', now()->addHour(),
+            ['id' => $user->id, 'hash' => sha1($user->email)], absolute: false))
+            ->assertRedirect(config('nexis.frontend_url').'/login?verified=1');
+        $this->assertTrue($user->fresh()->hasVerifiedEmail());
+    }
+
+    public function test_a_password_reset_also_verifies_the_email(): void
+    {
+        $user = $this->user('client');
+        $user->forceFill(['email_verified_at' => null])->save();
+
+        $this->postJson('/api/v1/auth/password/reset', ['token' => \Illuminate\Support\Facades\Password::createToken($user), 'email' => $user->email,
+            'password' => 'a-new-password-1', 'password_confirmation' => 'a-new-password-1'])->assertOk();
+
+        $this->assertTrue($user->fresh()->hasVerifiedEmail());
+    }
+
     public function test_badly_shaped_input_is_refused_instead_of_crashing(): void
     {
         $rel = $this->connection();
