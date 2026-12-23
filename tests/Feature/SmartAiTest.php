@@ -25,6 +25,17 @@ class SmartAiTest extends TestCase
         return $user;
     }
 
+    public function test_trainee_can_download_the_payment_qr(): void
+    {
+        Storage::fake('local');
+        $this->actingAs($this->person('super_admin'))->post('/api/v1/admin/smart-ai/settings', [
+            'price_minor' => 100000, 'offered' => '1', 'qr' => UploadedFile::fake()->image('qr.png'),
+        ], ['Accept' => 'application/json'])->assertOk();
+
+        $this->actingAs($this->person('client'))->get('/api/v1/client/smart-ai/qr?download=1')
+            ->assertOk()->assertDownload('nexis-payment-qr.png');
+    }
+
     public function test_payment_needs_super_admin_approval_before_ai_opens(): void
     {
         Storage::fake('local');

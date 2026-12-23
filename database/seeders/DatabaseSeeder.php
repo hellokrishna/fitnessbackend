@@ -2,11 +2,10 @@
 
 namespace Database\Seeders;
 
-use App\Models\Exercise;
 use App\Models\Feature;
 use Illuminate\Database\Seeder;
 
-/** Safe for every environment: the feature registry and a starter exercise catalog. No users, prices or food values. */
+/** Safe for every environment: the feature registry and the starter catalog. No users or prices. */
 class DatabaseSeeder extends Seeder
 {
     public function run(): void
@@ -39,18 +38,6 @@ class DatabaseSeeder extends Seeder
             }
         }
 
-        $exercises = [
-            ['Back squat', 'strength', 'Legs', 'Barbell', 'strength'], ['Goblet squat', 'strength', 'Legs', 'Dumbbell', 'strength'],
-            ['Romanian deadlift', 'strength', 'Hamstrings', 'Barbell', 'strength'], ['Leg press', 'strength', 'Legs', 'Leg press machine', 'strength'],
-            ['Bench press', 'strength', 'Chest', 'Barbell', 'strength'], ['Push-up', 'strength', 'Chest', 'Bodyweight', 'strength'],
-            ['Overhead press', 'strength', 'Shoulders', 'Dumbbell', 'strength'], ['Lat pulldown', 'strength', 'Back', 'Cable machine', 'strength'],
-            ['Seated cable row', 'strength', 'Back', 'Cable machine', 'strength'], ['Plank', 'strength', 'Core', 'Bodyweight', 'time'],
-            ['Treadmill walk', 'cardio', 'Full body', 'Treadmill', 'time'], ['Rowing', 'cardio', 'Full body', 'Rowing machine', 'distance'],
-            ['Hip flexor stretch', 'mobility', 'Hips', 'Mat', 'time'],
-        ];
-        foreach ($exercises as [$name, $category, $muscle, $equipment, $tracking]) {
-            Exercise::firstOrCreate(['name' => $name, 'trainer_id' => null],
-                ['category' => $category, 'muscle_group' => $muscle, 'equipment' => $equipment, 'tracking_type' => $tracking]);
-        }
+        $this->call(CatalogSeeder::class);
     }
 }

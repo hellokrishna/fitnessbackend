@@ -6,6 +6,8 @@ use App\Models\Exercise;
 use App\Models\MealTemplate;
 use App\Models\Program;
 use App\Models\TrainerProfile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /** Ready-made plans. Using one makes the trainer's own copy, which they can edit like any other. */
 class StarterTemplates
@@ -51,9 +53,14 @@ class StarterTemplates
 
     public static function all(): array
     {
-        $list = fn (array $set) => collect($set)->map(fn ($s, $key) => ['key' => $key, 'name' => $s[0], 'description' => $s[1]])->values()->all();
+        $seeded = DB::table('catalog_seeds')->pluck('item_id', 'key');
+        $list = fn (array $set, string $type, array $covers) => collect($set)->map(fn ($s, $key) => ['key' => $key, 'name' => $s[0], 'description' => $s[1],
+            'image_url' => ($id = $seeded->get("$type:{$covers[$key]}")) ? "/api/v1/public/catalog/$type/$id" : null])->values()->all();
 
-        return ['workouts' => $list(self::WORKOUTS), 'diets' => $list(self::DIETS)];
+        return [
+            'workouts' => $list(self::WORKOUTS, 'exercises', ['full-body' => 'goblet-squat', 'push-pull-legs' => 'bench-press', 'fat-loss' => 'treadmill-walk']),
+            'diets' => $list(self::DIETS, 'foods', ['balanced' => 'vegetable-curry', 'fat-loss' => 'green-salad', 'muscle-gain' => 'chicken-breast']),
+        ];
     }
 
     public static function program(TrainerProfile $trainer, string $key): Program
@@ -64,13 +71,16 @@ class StarterTemplates
             return $existing;
         }
         $catalog = Exercise::whereNull('trainer_id')->where('status', 'published')->get()->keyBy('name');
+        // A seeded exercise is still found after an administrator renames it.
+        $seeded = DB::table('catalog_seeds')->pluck('item_id', 'key');
+        $byId = $catalog->keyBy('id');
         $days = [];
         foreach (range(0, 3) as $week) {
             foreach ($weekdays as $i => $weekday) {
                 [$title, $list] = $sessions[($week * count($weekdays) + $i) % count($sessions)];
                 $exercises = [];
                 foreach ($list as [$exercise, $sets, $target]) {
-                    if (! $item = $catalog->get($exercise)) {
+                    if (! $item = $byId->get($seeded->get('exercises:'.Str::slug($exercise)) ?? '') ?? $catalog->get($exercise)) {
                         continue;
                     }
                     $exercises[] = [

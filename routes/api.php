@@ -46,6 +46,8 @@ Route::prefix('v1')->group(function () {
             Route::post('features/{feature}', [AdminController::class, 'globalFeature']);
             Route::get('plans', [AdminController::class, 'plans']);
             Route::post('plans/{plan?}', [AdminController::class, 'savePlan']);
+            Route::get('payments', [\App\Http\Controllers\AdminPaymentController::class, 'index']);
+            Route::get('client-proofs/{id}/file', [\App\Http\Controllers\AdminPaymentController::class, 'clientProof']);
             Route::get('invoices', [AdminController::class, 'invoices']);
             Route::get('invoices/{invoice}/proof', [AdminController::class, 'proof']);
             Route::post('invoices/{invoice}/review', [AdminController::class, 'reviewInvoice']);
@@ -59,11 +61,13 @@ Route::prefix('v1')->group(function () {
             Route::post('submit', [TrainerController::class, 'submit']);
             Route::get('billing', [TrainerController::class, 'billing']);
             Route::post('subscribe', [TrainerController::class, 'subscribe']);
+            Route::get('invoices/{id}/proof', [TrainerController::class, 'platformProofFile']);
             Route::post('invoices/{id}/proof', [TrainerController::class, 'platformProof']);
             Route::post('invoices/{id}/points', [RewardController::class, 'usePoints']);
             Route::get('rewards', [RewardController::class, 'show']);
             Route::post('rewards', [RewardController::class, 'saveRules']);
             Route::post('rewards/code', [RewardController::class, 'enterCode']);
+            Route::post('rewards/invite', [RewardController::class, 'invite'])->middleware('throttle:10,10');
             Route::get('dashboard', [TrainerController::class, 'dashboard']);
             Route::get('clients', [TrainerController::class, 'clients']);
             Route::get('clients/{id}', [TrainerController::class, 'client']);

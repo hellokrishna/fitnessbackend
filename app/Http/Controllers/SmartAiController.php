@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Account\ProofAlert;
 use App\Domain\Ai\AiFailure;
 use App\Domain\Ai\Provider;
 use App\Domain\Ai\SafetyGuard;
@@ -15,7 +16,6 @@ use App\Models\Measurement;
 use App\Models\PlatformSetting;
 use App\Models\SmartAiNote;
 use App\Models\SmartAiSubscription;
-use App\Models\User;
 use App\Models\Workout;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -82,12 +82,15 @@ class SmartAiController extends Controller
         ];
     }
 
-    public function qr()
+    public function qr(Request $request)
     {
         $path = $this->setting('qr_path');
         abort_unless($path, 404);
+        $disk = Storage::disk('local');
 
-        return Storage::disk('local')->response($path);
+        return $request->boolean('download')
+            ? $disk->download($path, 'nexis-payment-qr.'.pathinfo($path, PATHINFO_EXTENSION))
+            : $disk->response($path);
     }
 
     public function subscribe(Request $request)
@@ -110,9 +113,7 @@ class SmartAiController extends Controller
                 'proof_path' => $request->file('proof')->store('proofs/smart-ai', 'local'),
             ]);
         });
-        foreach (User::where('role', 'super_admin')->pluck('id') as $admin) {
-            Access::notify($admin, "Smart AI payment proof from {$request->user()->name}", '/admin/smart-ai');
-        }
+        ProofAlert::send($request->user(), 'Smart AI', '/admin/smart-ai', $sub->amount_minor, $sub->currency, $sub->reference, $sub->proof_path);
 
         return response()->json($sub, 201);
     }
@@ -320,7 +321,7 @@ class SmartAiController extends Controller
             'approve' => 'Smart AI is now active on your account',
             'reject' => 'Your Smart AI payment proof needs correction',
             'end' => 'Your Smart AI access was ended',
-        }, '/client/smart-ai');
+        }, '/client/smart-ai', essential: true);
 
         return $sub;
     }

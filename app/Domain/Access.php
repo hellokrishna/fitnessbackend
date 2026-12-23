@@ -80,16 +80,24 @@ class Access
     }
 
     /** In-app notice, then fan-out to email, push and SMS once the surrounding transaction has committed. */
-    public static function notify(int $userId, string $title, ?string $link = null, bool $essential = false): void
+    public static function notify(int $userId, string $title, ?string $link = null, bool $essential = false, bool $email = true): void
     {
         $notice = Notice::create(['user_id' => $userId, 'title' => $title, 'link' => $link]);
-        DB::afterCommit(function () use ($notice, $essential) {
+        DB::afterCommit(function () use ($notice, $essential, $email) {
             try {
-                app(Notifier::class)->dispatch($notice, $essential);
+                app(Notifier::class)->dispatch($notice, $essential, $email);
             } catch (\Throwable $e) {
                 report($e); // a delivery problem must never undo the action that caused the notice
             }
         });
+    }
+
+    /** Something the Super Admin should know about; sent by email as well, whatever the plan switches say. */
+    public static function notifyAdmins(string $title, string $link): void
+    {
+        foreach (User::where('role', 'super_admin')->where('status', 'active')->pluck('id') as $admin) {
+            self::notify($admin, $title, $link, essential: true);
+        }
     }
 
     public static function number(string $prefix): string

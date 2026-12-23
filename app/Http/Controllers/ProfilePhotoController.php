@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Account\Photo;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\User;
@@ -13,12 +14,10 @@ use Illuminate\Support\Str;
 /** Profile photos for every account, and the public list of trainers who chose to be shown. */
 class ProfilePhotoController extends Controller
 {
-    private const MAX_SIDE = 1200;
-
     public function store(Request $request)
     {
         $request->validate(['photo' => 'required|file|mimes:jpg,jpeg,png,webp|max:8192']);
-        $jpeg = $this->reencode($request->file('photo')->getRealPath());
+        $jpeg = Photo::jpeg($request->file('photo')->getRealPath());
         $user = $request->user();
         $old = $user->photo_path;
         $path = "avatars/{$user->id}/".Str::random(24).'.jpg';
@@ -98,29 +97,5 @@ class ProfilePhotoController extends Controller
         }
 
         return Relationship::where('trainer_id', $trainer->id)->where('client_id', $client->id)->whereIn('status', ['active', 'requested'])->exists();
-    }
-
-    /** Re-encoding drops location and camera metadata along with anything hidden in the file. */
-    private function reencode(string $path): string
-    {
-        [$width, $height] = @getimagesize($path) ?: [0, 0];
-        abort_unless($width > 0 && $height > 0 && $width * $height <= 40_000_000, 422, 'That photo could not be read or is too large.');
-        $image = @imagecreatefromstring(file_get_contents($path));
-        abort_unless($image, 422, 'That photo could not be read.');
-        // Phone cameras store rotation as a tag, which is lost on re-encoding.
-        $turn = function_exists('exif_read_data') ? [3 => 180, 6 => -90, 8 => 90][@exif_read_data($path)['Orientation'] ?? 0] ?? 0 : 0;
-        if ($turn) {
-            $image = imagerotate($image, $turn, 0);
-        }
-        $width = imagesx($image);
-        $height = imagesy($image);
-        $scale = min(1, self::MAX_SIDE / max($width, $height));
-        $canvas = imagecreatetruecolor((int) round($width * $scale), (int) round($height * $scale));
-        imagefill($canvas, 0, 0, imagecolorallocate($canvas, 255, 255, 255));
-        imagecopyresampled($canvas, $image, 0, 0, 0, 0, imagesx($canvas), imagesy($canvas), $width, $height);
-        ob_start();
-        imagejpeg($canvas, null, 85);
-
-        return ob_get_clean();
     }
 }

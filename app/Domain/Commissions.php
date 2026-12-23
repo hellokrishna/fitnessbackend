@@ -73,11 +73,11 @@ class Commissions
                 $statement->update(['status' => 'settled', 'settled_at' => now(), 'settled_by' => $admin->id, 'review_note' => null]);
                 CommissionEntry::where('statement_id', $statement->id)->update(['status' => 'settled']);
                 Access::audit($admin, 'commission.settled', $statement, ['amount_minor' => $statement->amount_minor]);
-                Access::notify($statement->trainer->user_id, "Commission statement {$statement->number} is settled", '/trainer/billing');
+                Access::notify($statement->trainer->user_id, "Commission statement {$statement->number} is settled", '/trainer/billing', essential: true);
             } else {
                 $statement->update(['status' => 'issued', 'review_note' => $note]);
                 Access::audit($admin, 'commission.proof_rejected', $statement, ['note' => $note]);
-                Access::notify($statement->trainer->user_id, "Settlement proof for {$statement->number} needs correction", '/trainer/billing');
+                Access::notify($statement->trainer->user_id, "Settlement proof for {$statement->number} needs correction", '/trainer/billing', essential: true);
             }
 
             return $statement;

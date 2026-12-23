@@ -14,5 +14,13 @@ class ClientPackage extends Base
             ->exists();
     }
 
+    /** Whether the client holds any unexpired paid package from this trainer, on an active connection. */
+    public static function paidFor(string $clientId, string $trainerId): bool
+    {
+        return static::where('expires_at', '>', now())
+            ->whereIn('relationship_id', Relationship::where('client_id', $clientId)->where('trainer_id', $trainerId)->where('status', 'active')->select('id'))
+            ->exists();
+    }
+
     public function ledger() { return $this->hasMany(CreditLedger::class); }
 }

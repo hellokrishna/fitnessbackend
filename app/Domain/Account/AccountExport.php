@@ -17,7 +17,7 @@ use ZipArchive;
 class AccountExport
 {
     /** Internal columns that are credentials or server file locations. */
-    private const HIDDEN = ['password', 'remember_token', 'token_hash', 'path', 'proof_path', 'qr_path', 'file_path', 'image_path', 'photo_path'];
+    private const HIDDEN = ['password', 'remember_token', 'token_hash', 'path', 'proof_path', 'qr_path', 'file_path', 'video_path', 'image_path', 'photo_path'];
 
     /** Server path => name inside the archive. */
     private array $files = [];
@@ -57,7 +57,7 @@ class AccountExport
 
         return $query->get()->map(function ($row) use ($table) {
             $row = (array) $row;
-            foreach (['path', 'proof_path', 'qr_path', 'file_path'] as $column) {
+            foreach (['path', 'proof_path', 'qr_path', 'file_path', 'video_path'] as $column) {
                 if (! empty($row[$column])) {
                     $this->files[$row[$column]] = "$table/".($row['id'] ?? uniqid()).'.'.pathinfo($row[$column], PATHINFO_EXTENSION);
                 }
@@ -167,6 +167,7 @@ class AccountExport
             'refunds_and_reversals' => $this->rows('payment_reversals', $own),
             'programs' => $this->rows('programs', $own),
             'custom_exercises' => $this->rows('exercises', $own),
+            'exercise_guides' => $this->rows('exercise_guides', $own),
             'meal_templates' => $this->rows('meal_templates', $own),
             'packages' => $this->rows('packages', $own),
             'payment_methods' => $this->rows('payment_methods', $own),

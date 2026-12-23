@@ -118,6 +118,9 @@ class GoogleController extends Controller
                 return $this->back('/signup?google=no_account');
             }
             $user = $this->create($saved['role'], $email, (string) ($profile['name'] ?? Str::before($email, '@')), $sub);
+            if ($user->role === 'trainer') {
+                Access::notifyAdmins("New trainer signed up: {$user->name}", "/admin/trainers/{$user->trainer->id}");
+            }
         }
 
         try {

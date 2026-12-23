@@ -7,6 +7,7 @@ use App\Http\Controllers\GoogleController;
 use App\Http\Controllers\OtpController;
 use App\Http\Controllers\PlatformController;
 use App\Http\Controllers\ProfilePhotoController;
+use App\Http\Controllers\RewardController;
 use Illuminate\Support\Facades\Route;
 use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
@@ -72,6 +73,8 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::get('platform-settings', [PlatformController::class, 'settings']);
         Route::post('platform-settings', [PlatformController::class, 'saveContact']);
         Route::post('platform-settings/legal/{doc}', [PlatformController::class, 'saveLegal'])->whereIn('doc', ['terms', 'privacy']);
+        Route::get('reward-rules', [RewardController::class, 'rules']);
+        Route::post('reward-rules', [RewardController::class, 'savePlatformRules']);
         Route::get('closure-requests', [PlatformController::class, 'closures']);
         Route::post('closure-requests/{id}', [PlatformController::class, 'decideClosure']);
         Route::get('abuse-reports', [PlatformController::class, 'reports']);

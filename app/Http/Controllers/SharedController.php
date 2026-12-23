@@ -122,7 +122,9 @@ class SharedController extends Controller
                 'relationship_id' => $rel->id, 'trainer_id' => $rel->trainer_id, 'starts_at' => $start, 'ends_at' => $end,
                 'mode' => $data['mode'], 'note' => $data['note'] ?? null, 'status' => $user->role === 'trainer' ? 'confirmed' : 'requested',
             ]);
-            Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id, 'New appointment '.$appointment->status,
+            $at = $start->copy()->setTimezone($user->role === 'trainer' ? $rel->client->timezone : $rel->trainer->timezone)->format('D j M, g:i A');
+            Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id,
+                \Illuminate\Support\Str::limit($user->role === 'trainer' ? "Session booked for $at" : "{$user->name} requested a session on $at", 250),
                 $user->role === 'trainer' ? '/client/calendar' : '/trainer/calendar');
 
             return $appointment;
@@ -203,7 +205,11 @@ class SharedController extends Controller
             : Relationship::where('client_id', Access::client($user)->id)->where('trainer_id', $method->trainer_id)->where('status', 'active')->exists();
         abort_unless($allowed, 404);
 
-        return Storage::disk('local')->response($method->qr_path);
+        $disk = Storage::disk('local');
+
+        return $request->boolean('download')
+            ? $disk->download($method->qr_path, 'payment-qr.'.pathinfo($method->qr_path, PATHINFO_EXTENSION))
+            : $disk->response($method->qr_path);
     }
 
     public function mealFeedback(Request $request, string $id)

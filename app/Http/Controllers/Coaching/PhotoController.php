@@ -74,6 +74,9 @@ class PhotoController extends Controller
             ]), $old];
         });
         $replaced->each(fn ($p) => Storage::disk('local')->delete($p->path));
+        if ($share) {
+            \App\Domain\Activity::tell($rel, 'photo', 'shared a progress photo', 'Progress');
+        }
         Access::audit($request->user(), 'progress_photo.added', $photo, ['shared' => $share, 'replaced' => $replaced->count()]);
 
         return response()->json($this->present($photo, $rel), 201);

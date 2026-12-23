@@ -10,6 +10,9 @@ class CommissionStatement extends Base
     ];
 
     protected $hidden = ['proof_path'];
+    protected $appends = ['has_proof'];
+
+    public function getHasProofAttribute(): bool { return (bool) $this->proof_path; }
 
     public function trainer() { return $this->belongsTo(TrainerProfile::class, 'trainer_id'); }
 

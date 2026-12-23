@@ -1,5 +1,7 @@
 <?php
 
+use App\Http\Controllers\Coaching\CatalogController;
+use App\Http\Controllers\Coaching\ExerciseGuideController;
 use App\Http\Controllers\Coaching\GuidanceController;
 use App\Http\Controllers\Coaching\HabitController;
 use App\Http\Controllers\Coaching\HealthController;
@@ -10,15 +12,28 @@ use App\Http\Controllers\Coaching\TrainingController;
 use Illuminate\Support\Facades\Route;
 
 // Required inside the /v1 group.
+// No rate limit or session: one picker screen loads dozens of pictures.
+Route::get('public/catalog/{type}/{id}', [CatalogController::class, 'image'])->whereIn('type', ['exercises', 'machines', 'foods'])
+    ->withoutMiddleware(\Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class);
+
 Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
     Route::middleware('role:super_admin')->prefix('admin')->group(function () {
         Route::get('machines', [MachineController::class, 'index']);
         Route::post('machines/{id?}', [MachineController::class, 'save']);
+        Route::post('catalog-image/{type}/{id}', [CatalogController::class, 'saveImage'])->whereIn('type', ['exercises', 'machines', 'foods']);
+        Route::delete('catalog-image/{type}/{id}', [CatalogController::class, 'removeImage'])->whereIn('type', ['exercises', 'machines', 'foods']);
+        Route::delete('catalog/{type}/{id}', [CatalogController::class, 'destroy'])->whereIn('type', ['exercises', 'machines', 'foods']);
+        Route::get('categories', [CatalogController::class, 'categories']);
+        Route::post('categories/{id?}', [CatalogController::class, 'saveCategory']);
+        Route::delete('categories/{id}', [CatalogController::class, 'destroyCategory']);
         Route::post('import/{type}/preview', [MachineController::class, 'preview'])->whereIn('type', ['exercises', 'foods']);
         Route::post('import/{type}', [MachineController::class, 'import'])->whereIn('type', ['exercises', 'foods']);
     });
 
     Route::middleware('role:trainer')->prefix('trainer')->group(function () {
+        Route::get('guides', [ExerciseGuideController::class, 'index']);
+        Route::post('guides/{exercise}', [ExerciseGuideController::class, 'save']);
+        Route::delete('guides/{id}', [ExerciseGuideController::class, 'destroy']);
         Route::get('clients/{id}/habits', [HabitController::class, 'trainerIndex']);
         Route::post('clients/{id}/habits', [HabitController::class, 'store']);
         Route::post('habits/{id}', [HabitController::class, 'update']);
@@ -31,6 +46,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::post('builder/programs/{id?}', [TrainingController::class, 'saveProgram']);
         Route::post('programs/{id}/clone', [TrainingController::class, 'cloneProgram']);
         Route::get('machines', [MachineController::class, 'trainerIndex']);
+        Route::get('foods', [CatalogController::class, 'foods']);
         Route::get('meal-templates', [GuidanceController::class, 'index']);
         Route::post('meal-templates/{id?}', [GuidanceController::class, 'save']);
         Route::post('meal-templates/{id}/assign', [GuidanceController::class, 'assign']);
@@ -46,6 +62,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
     });
 
     Route::middleware('role:client')->prefix('client')->group(function () {
+        Route::get('videos', [ExerciseGuideController::class, 'clientIndex']);
         Route::get('habits', [HabitController::class, 'index']);
         Route::post('habits/{id}/log', [HabitController::class, 'log']);
         Route::get('photos', [PhotoController::class, 'index']);
@@ -68,6 +85,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
     });
 
     Route::middleware('role:trainer,client')->group(function () {
+        Route::get('guides/{id}/video', [ExerciseGuideController::class, 'video']);
         Route::get('photos/{id}/file', [PhotoController::class, 'file']);
         Route::get('meal-photos/{id}/file', [PhotoController::class, 'mealFile']);
         Route::get('health/{id}/file', [HealthController::class, 'file']);

@@ -33,7 +33,7 @@ class GuidanceController extends Controller
 
         return [
             'templates' => MealTemplate::where('trainer_id', $trainer->id)->orderBy('name')->get(),
-            'foods' => Food::whereNull('owner_user_id')->where('status', 'published')->orderBy('name')->limit(500)->get(['id', 'name', 'serving_label']),
+            'foods' => Food::whereNull('owner_user_id')->where('status', 'published')->orderBy('name')->limit(500)->get(['id', 'name', 'serving_label', 'category', 'kcal', 'image_path']),
             'assignments' => MealTemplateAssignment::where('status', 'active')
                 ->whereIn('relationship_id', Relationship::where('trainer_id', $trainer->id)->where('status', 'active')->select('id'))->latest()->get(),
         ];

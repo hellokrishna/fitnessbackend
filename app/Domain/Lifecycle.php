@@ -128,12 +128,12 @@ class Lifecycle
     }
 
     /** The unique key makes a reminder go out at most once, even with overlapping runs. */
-    public static function once(string $key, int $userId, string $title, string $link): int
+    public static function once(string $key, int $userId, string $title, string $link, bool $email = true): int
     {
-        return DB::transaction(function () use ($key, $userId, $title, $link) {
+        return DB::transaction(function () use ($key, $userId, $title, $link, $email) {
             $new = DB::table('reminder_logs')->insertOrIgnore(['id' => (string) Str::ulid(), 'key' => $key, 'created_at' => now(), 'updated_at' => now()]);
             if ($new) {
-                Access::notify($userId, $title, $link);
+                Access::notify($userId, $title, $link, email: $email);
             }
 
             return (int) $new;

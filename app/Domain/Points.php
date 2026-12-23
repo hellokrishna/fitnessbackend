@@ -4,6 +4,7 @@ namespace App\Domain;
 
 use App\Models\ClientInvoice;
 use App\Models\PlatformInvoice;
+use App\Models\PlatformSetting;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +16,25 @@ use Illuminate\Support\Str;
  */
 class Points
 {
+    /** Every number the Super Admin controls, with the config value until one is saved. */
+    public static function rules(): array
+    {
+        $saved = PlatformSetting::where('key', 'like', 'points.%')->pluck('value', 'key');
+
+        return collect(config('nexis.points'))->map(fn ($default, $name) => (int) ($saved["points.$name"] ?? $default))->all();
+    }
+
+    public static function rule(string $name): int
+    {
+        return self::rules()[$name];
+    }
+
+    /** An action pays once. Changing a rule later never re-prices what was already earned. */
+    private static function award(string $owner, string $ref, string $rule, string $reason): int
+    {
+        return self::held($owner, $ref) === 0 ? self::settle($owner, $ref, self::rule($rule), $reason) : 0;
+    }
+
     public static function balance(string $owner): int
     {
         return (int) DB::table('point_entries')->where('owner_id', $owner)->sum('delta');
@@ -50,38 +70,35 @@ class Points
     /** How many of `$balance` points may come off a price. A point is worth a fixed amount. */
     public static function usable(int $balance, int $priceMinor): int
     {
-        $cap = intdiv($priceMinor * config('nexis.points.max_percent'), 100);
+        $cap = intdiv($priceMinor * self::rule('max_percent'), 100);
 
-        return max(0, min($balance, intdiv($cap, config('nexis.points.value_minor'))));
+        return max(0, min($balance, intdiv($cap, self::rule('value_minor'))));
     }
 
     public static function worth(int $points): int
     {
-        return $points * config('nexis.points.value_minor');
+        return $points * self::rule('value_minor');
     }
 
     // ---- client points, held per trainer because the trainer gives the discount ----
 
     public static function workoutDone(Relationship $rel, string $workoutId): int
     {
-        $t = $rel->trainer;
-
-        return $t->rewards_on ? self::settle($rel->id, "workout:$workoutId", (int) $t->points_workout, 'Workout completed') : 0;
+        return $rel->trainer->rewards_on ? self::award($rel->id, "workout:$workoutId", 'workout', 'Workout completed') : 0;
     }
 
     /** A verified, fully paid package: the buyer earns, and so does whoever referred them (once). */
     public static function packagePaid(ClientInvoice $invoice): void
     {
         $rel = $invoice->relationship;
-        $t = $rel->trainer;
-        if (! $t->rewards_on) {
+        if (! $rel->trainer->rewards_on) {
             return;
         }
-        self::settle($rel->id, "package:{$invoice->id}", (int) $t->points_purchase, 'Package purchased');
+        self::award($rel->id, "package:{$invoice->id}", 'purchase', 'Package purchased');
 
-        if ($rel->referred_by && ($referrer = Relationship::find($rel->referred_by)) && self::held($referrer->id, "referral:{$rel->id}") === 0) {
-            if (self::settle($referrer->id, "referral:{$rel->id}", (int) $t->points_referral, 'A friend you referred joined')) {
-                Access::notify($referrer->client->user_id, "You earned {$t->points_referral} points for referring a friend", '/client/packages');
+        if ($rel->referred_by && ($referrer = Relationship::find($rel->referred_by))) {
+            if ($earned = self::award($referrer->id, "referral:{$rel->id}", 'referral', 'A friend you referred joined')) {
+                Access::notify($referrer->client->user_id, "You earned $earned points for referring a friend", '/client/packages');
             }
         }
     }
@@ -138,10 +155,13 @@ class Points
         if (! $trainer->referred_by_trainer || ! ($by = TrainerProfile::find($trainer->referred_by_trainer))) {
             return;
         }
-        $ref = "trainer-referral:{$trainer->id}";
-        if (self::settle($by->id, $ref, config('nexis.points.trainer_referral'), 'A trainer you invited subscribed')) {
-            Access::notify($by->user_id, 'You earned '.config('nexis.points.trainer_referral').' points: a trainer you invited subscribed', '/trainer/billing');
-            self::settle($trainer->id, "trainer-welcome:{$trainer->id}", config('nexis.points.trainer_welcome'), 'Welcome bonus for joining by invitation');
+        // The first payment only, so a renewal never pays out again after the rules change.
+        if (PlatformInvoice::where('trainer_id', $trainer->id)->where('status', 'paid')->count() !== 1) {
+            return;
         }
+        if ($earned = self::award($by->id, "trainer-referral:{$trainer->id}", 'trainer_referral', 'A trainer you invited subscribed')) {
+            Access::notify($by->user_id, "You earned $earned points: a trainer you invited subscribed", '/trainer/billing');
+        }
+        self::award($trainer->id, "trainer-welcome:{$trainer->id}", 'trainer_welcome', 'Welcome bonus for joining by invitation');
     }
 }

@@ -6,6 +6,7 @@ use App\Domain\Access;
 use App\Domain\Coaching;
 use App\Domain\CoachingScope;
 use App\Http\Controllers\ChatController;
+use App\Http\Controllers\ClientController;
 use App\Http\Controllers\Controller;
 use App\Models\Goal;
 use App\Models\Meal;
@@ -40,6 +41,21 @@ class SessionController extends Controller
         }
 
         return $workout;
+    }
+
+    /** A trainer records sets during a session they are coaching. */
+    public function trainerLogSet(Request $request, string $id, int $exercise, int $set)
+    {
+        [$workout, $rel] = $this->workout($request, $id);
+
+        return app(ClientController::class)->recordSet($request, $workout, $rel, $exercise, $set);
+    }
+
+    public function trainerFinish(Request $request, string $id)
+    {
+        [$workout, $rel] = $this->workout($request, $id);
+
+        return app(ClientController::class)->closeWorkout($request, $workout, $rel);
     }
 
     private function present(WorkoutPost $post): array
@@ -111,7 +127,8 @@ class SessionController extends Controller
         return [
             'name' => $rel->client->user->name,
             'workouts' => Workout::with('logs')->where('relationship_id', $rel->id)->where('status', '!=', 'cancelled')
-                ->whereDate('scheduled_date', '<=', now($rel->client->timezone)->toDateString())->orderByDesc('scheduled_date')->limit(60)->get(),
+                ->whereDate('scheduled_date', '<=', now($rel->client->timezone)->toDateString())->orderByDesc('scheduled_date')->limit(60)->get()
+                ->map(fn ($w) => $w->toArray() + ['available' => Coaching::isAvailable($w, $rel->client->timezone)]),
             'measurements' => $rel->share_progress ? Measurement::where('client_id', $rel->client_id)->orderByDesc('measured_on')->limit(500)->get() : null,
             'goals' => $rel->share_progress ? Goal::where('client_id', $rel->client_id)->latest()->get() : null,
             'meals' => $rel->share_nutrition ? Meal::where('client_id', $rel->client_id)->orderByDesc('eaten_on')->latest()->limit(90)->get() : null,

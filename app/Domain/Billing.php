@@ -117,9 +117,15 @@ class Billing
                 'ends_at' => $sub->terms['billing_interval'] === 'yearly' ? $start->copy()->addYearNoOverflow() : $start->copy()->addMonthNoOverflow(),
             ]);
             $invoice->trainer->update(['commercial_state' => 'active']);
+            // Confirming the payment also confirms the trainer. A rejection or suspension is only lifted on the trainer's own screen.
+            $before = $invoice->trainer->review_state;
+            if (in_array($before, ['draft', 'submitted', 'under_review'])) {
+                $invoice->trainer->update(['review_state' => 'approved', 'review_note' => null]);
+                Access::audit($admin, 'trainer.review', $invoice->trainer, ['before' => $before, 'after' => 'approved', 'reason' => "Payment confirmed for {$invoice->number}"]);
+            }
             Points::trainerPaid($invoice->trainer);
             Access::audit($admin, 'platform_invoice.settled', $invoice);
-            Access::notify($invoice->trainer->user_id, 'Your Nexis payment was confirmed', '/trainer/billing');
+            Access::notify($invoice->trainer->user_id, 'Your Nexis payment was confirmed', '/trainer/billing', essential: true);
         });
     }
 }

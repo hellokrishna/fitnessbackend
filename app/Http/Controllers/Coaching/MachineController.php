@@ -18,7 +18,7 @@ class MachineController extends Controller
 {
     private const COLUMNS = [
         'exercises' => ['name', 'category', 'tracking_type', 'muscle_group', 'equipment', 'instructions', 'media_url'],
-        'foods' => ['name', 'serving_label', 'kcal', 'protein_g', 'carbs_g', 'fat_g', 'source'],
+        'foods' => ['name', 'serving_label', 'kcal', 'protein_g', 'carbs_g', 'fat_g', 'source', 'category'],
     ];
 
     private const MAX_ROWS = 500;
@@ -26,7 +26,7 @@ class MachineController extends Controller
     public function index()
     {
         return [
-            'machines' => Machine::with('exercises:id,name')->orderBy('name')->get(),
+            'machines' => Machine::with('exercises:id,name,image_path')->orderBy('name')->get(),
             'exercises' => Exercise::whereNull('trainer_id')->where('status', 'published')->orderBy('name')->get(['id', 'name']),
         ];
     }
@@ -35,7 +35,7 @@ class MachineController extends Controller
     {
         $data = $request->validate([
             'name' => 'required|string|max:120', 'brand' => 'nullable|string|max:80', 'model' => 'nullable|string|max:80',
-            'category' => 'nullable|string|max:60', 'instructions' => 'nullable|string|max:3000', 'equipment_tags' => 'nullable|string|max:255',
+            'category' => ['nullable', CatalogRules::category('machines')], 'instructions' => 'nullable|string|max:3000', 'equipment_tags' => 'nullable|string|max:255',
             'media_url' => 'nullable|url:https|max:500', 'status' => 'required|in:draft,published,archived',
             'exercise_ids' => 'present|array|max:100', 'exercise_ids.*' => 'string|distinct',
         ]);

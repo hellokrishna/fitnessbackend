@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Account\ProofAlert;
 use App\Domain\Commissions;
 use App\Domain\Refunds;
 use App\Models\ClientInvoice;
@@ -11,7 +12,6 @@ use App\Models\Payment;
 use App\Models\PaymentReversal;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
-use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -79,22 +79,20 @@ class FinanceController extends Controller
     {
         $t = Access::trainer($request->user(), false);
         CommissionStatement::where('trainer_id', $t->id)->findOrFail($id);
-        $data = $request->validate(['reference' => 'required|string|max:100', 'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120']);
+        $data = $request->validate(['reference' => 'nullable|string|max:100', 'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120']);
 
         $statement = DB::transaction(function () use ($request, $id, $data) {
             $statement = CommissionStatement::lockForUpdate()->findOrFail($id);
             abort_unless($statement->status === 'issued', 409, 'This statement is not awaiting payment.');
             $statement->update([
-                'status' => 'submitted', 'reference' => $data['reference'], 'submitted_at' => now(), 'review_note' => null,
+                'status' => 'submitted', 'reference' => $data['reference'] ?? null, 'submitted_at' => now(), 'review_note' => null,
                 'proof_path' => $request->file('proof')->store('proofs/commission', 'local'),
             ]);
 
             return $statement;
         });
         Access::audit($request->user(), 'commission.proof_submitted', $statement);
-        foreach (User::where('role', 'super_admin')->pluck('id') as $admin) {
-            Access::notify($admin, "Commission payment proof for {$statement->number}", '/admin/commissions');
-        }
+        ProofAlert::send($request->user(), "Commission {$statement->number}", '/admin/commissions', $statement->amount_minor, $statement->currency, $statement->reference, $statement->proof_path);
 
         return $statement;
     }

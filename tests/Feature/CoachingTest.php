@@ -245,7 +245,7 @@ class CoachingTest extends TestCase
         $this->as($admin)->postJson('/api/v1/admin/machines', ['name' => 'Leg sled', 'status' => 'published', 'exercise_ids' => [$exercise->id]])
             ->assertCreated()->assertJsonPath('exercises.0.name', 'Leg press');
         $this->as($admin)->postJson('/api/v1/admin/machines', ['name' => 'Leg sled', 'status' => 'published', 'exercise_ids' => []])->assertStatus(422);
-        $this->as($this->trainer())->getJson('/api/v1/trainer/machines')->assertOk()->assertJsonCount(1);
+        $this->as($this->trainer())->getJson('/api/v1/trainer/machines')->assertOk()->assertJsonFragment(['name' => 'Leg sled']);
         $this->as($this->trainer())->getJson('/api/v1/admin/machines')->assertForbidden();
 
         $csv = "name,category,tracking_type\nHack squat,strength,strength\nBack squat,strength,strength\nHack squat,strength,strength\nBad,flying,strength\n";

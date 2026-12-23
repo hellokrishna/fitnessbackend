@@ -35,15 +35,18 @@ class Notifier
 
     public function featureOn(User $user, string $key): bool
     {
-        if ($user->role === 'super_admin') {
-            $needs = config("providers.requires.$key");
+        $trainer = match ($user->role) {
+            'trainer' => $user->trainer,
+            'client' => Relationship::with('trainer')->where('client_id', $user->client?->id)->where('status', 'active')->first()?->trainer,
+            default => null,
+        };
+        // With no trainer plan to consult (administrators, and trainees using Nexis on their own), the global switch decides.
+        if ($user->role === 'super_admin' || ($user->role === 'client' && ! $trainer)) {
+            // Keys contain dots, so index the array.
+            $needs = config('providers.requires')[$key] ?? null;
 
             return Feature::where('key', $key)->where('released', true)->where('global_enabled', true)->exists() && (! $needs || config($needs));
         }
-        $trainer = $user->role === 'trainer'
-            ? $user->trainer
-            : Relationship::with('trainer')->where('client_id', $user->client?->id)->where('status', 'active')->first()?->trainer;
-
         return $trainer !== null && $this->features->decide($trainer, $key)['enabled'];
     }
 
@@ -64,7 +67,8 @@ class Notifier
         if ($channel === 'email' && $essential) {
             return self::mailConfigured();
         }
-        if (! $prefs->{$channel} || ! $this->featureOn($user, self::KEYS[$channel])) {
+        // An essential notice is pushed whatever the plan includes, but never against the person's own choice.
+        if (! $prefs->{$channel} || (! ($essential && $channel === 'push') && ! $this->featureOn($user, self::KEYS[$channel]))) {
             return false;
         }
 
@@ -103,7 +107,8 @@ class Notifier
         return $until->utc();
     }
 
-    public function dispatch(Notice $notice, bool $essential = false): void
+    /** $email is false when the caller sends its own, fuller message. */
+    public function dispatch(Notice $notice, bool $essential = false, bool $email = true): void
     {
         $user = User::find($notice->user_id);
         if (! $user) {
@@ -112,7 +117,7 @@ class Notifier
         $prefs = $this->preferences($user);
         $created = false;
         foreach (array_keys(self::KEYS) as $channel) {
-            if (! $this->eligible($user, $channel, $prefs, $essential)) {
+            if (($channel === 'email' && ! $email) || ! $this->eligible($user, $channel, $prefs, $essential)) {
                 continue;
             }
             // The same event for the same person and channel within a minute is sent once.
@@ -193,7 +198,7 @@ class Notifier
             Str::startsWith($notice->title, 'Gym session at ') => 'Gym time reminder',
             $has('/messages') => Str::contains($notice->title, ' call from ') ? 'Missed call' : 'New message',
             $has('/calendar') => 'Schedule update',
-            $has('/packages', '/payments', '/billing', '/invoices', '/commissions') => 'Payment update',
+            $has('/packages', '/payments', '/billing', '/invoices', '/commissions', '/smart-ai') => 'Payment update',
             $has('/workouts', '/today') => 'Training update',
             $has('/nutrition') => 'Nutrition update',
             $has('/habits') => 'Habit update',

@@ -73,24 +73,33 @@ class Reminders
         return $sent;
     }
 
-    /** Tells the client and the trainer shortly before a booked session. A moved session is reminded again. */
+    /** Tells the client and the trainer shortly before a booked session, and again as it starts. */
     public static function upcomingSessions(): int
     {
-        $sent = 0;
-        $sessions = Appointment::where('status', 'confirmed')->where('starts_at', '>', now())
+        $soon = Appointment::where('status', 'confirmed')->where('starts_at', '>', now())
             ->where('starts_at', '<=', now()->addMinutes(config('nexis.session_reminder_minutes')));
+        // A few minutes back, so a late scheduler run still sends it.
+        $starting = Appointment::where('status', 'confirmed')->where('starts_at', '<=', now())->where('starts_at', '>', now()->subMinutes(5));
+
+        return self::alertSessions($soon, '', '') + self::alertSessions($starting, ':start', ' is starting now');
+    }
+
+    /** A moved session is alerted again, because the start time is part of the key. */
+    private static function alertSessions($sessions, string $suffix, string $ending): int
+    {
+        $sent = 0;
 
         foreach ($sessions->lazyById() as $session) {
             $rel = Relationship::find($session->relationship_id);
             if (! $rel || $rel->status !== 'active') {
                 continue;
             }
-            $key = "session:{$session->id}:{$session->starts_at->getTimestamp()}";
+            $key = "session:{$session->id}:{$session->starts_at->getTimestamp()}$suffix";
             $at = fn (string $timezone) => $session->starts_at->copy()->setTimezone($timezone)->format('g:i A');
             $sent += Lifecycle::once("$key:client", $rel->client->user_id,
-                'Gym session at '.$at($rel->client->timezone), '/client/calendar');
+                'Gym session at '.$at($rel->client->timezone).$ending, '/client/calendar');
             $sent += Lifecycle::once("$key:trainer", $rel->trainer->user_id,
-                Str::limit('Gym session at '.$at($rel->trainer->timezone).' with '.$rel->client->user->name, 250), '/trainer/calendar');
+                Str::limit('Gym session at '.$at($rel->trainer->timezone).' with '.$rel->client->user->name.$ending, 250), '/trainer/calendar');
         }
 
         return $sent;

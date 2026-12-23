@@ -205,7 +205,7 @@ class GrowthController extends Controller
             ]);
     }
 
-    private static function canEmail(): bool
+    public static function canEmail(): bool
     {
         // Locally the mail log stands in for a provider.
         return Notifier::mailConfigured() || app()->environment('local', 'testing');

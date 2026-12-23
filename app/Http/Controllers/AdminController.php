@@ -31,6 +31,11 @@ class AdminController extends Controller
             'clients' => User::where('role', 'client')->count(),
             'active_connections' => Relationship::where('status', 'active')->count(),
             'invoices_to_review' => PlatformInvoice::where('status', 'submitted')->count(),
+            'payments_to_review' => PlatformInvoice::where('status', 'submitted')->count()
+                + \App\Models\SmartAiSubscription::where('status', 'submitted')->count()
+                + \App\Models\CommissionStatement::where('status', 'submitted')->count(),
+            // Approved payments only; a subscription that was later ended early was still paid for.
+            'smart_ai_receipts_minor' => (int) \App\Models\SmartAiSubscription::whereIn('status', ['active', 'ended'])->sum('amount_minor'),
             'platform_receipts_minor' => (int) PlatformInvoice::where('status', 'paid')->sum('amount_minor'),
             'commission_accrued_minor' => (int) CommissionEntry::where('status', 'accrued')->sum('amount_minor'),
         ];
@@ -175,18 +180,22 @@ class AdminController extends Controller
                 return $invoice;
             });
             Access::audit($request->user(), 'platform_invoice.rejected', $invoice, $data);
-            Access::notify($invoice->trainer->user_id, 'Your Nexis payment proof needs correction', '/trainer/billing');
+            Access::notify($invoice->trainer->user_id, 'Your Nexis payment proof needs correction', '/trainer/billing', essential: true);
         }
 
         return $invoice->fresh();
     }
 
-    public function catalog(string $type)
+    public function catalog(Request $request, string $type)
     {
+        $request->validate(['q' => 'nullable|string|max:100', 'category' => 'nullable|string|max:60']);
         $model = $type === 'foods' ? Food::class : Exercise::class;
         $owner = $type === 'foods' ? 'owner_user_id' : 'trainer_id';
 
-        return $model::whereNull($owner)->orderBy('name')->paginate(100);
+        return $model::whereNull($owner)
+            ->when($request->filled('q'), fn ($query) => $query->where('name', 'like', '%'.$request->string('q').'%'))
+            ->when($request->filled('category'), fn ($query) => $query->where('category', $request->category))
+            ->orderBy('name')->paginate(100);
     }
 
     public function saveCatalog(Request $request, string $type, ?string $id = null)

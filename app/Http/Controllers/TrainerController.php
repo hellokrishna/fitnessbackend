@@ -54,6 +54,7 @@ class TrainerController extends Controller
         abort_unless($trainer->bio && $trainer->specialties, 422, 'Add a biography and specialties first.');
         $trainer->update(['review_state' => 'submitted', 'review_note' => null]);
         Access::audit($request->user(), 'trainer.submitted', $trainer);
+        Access::notifyAdmins("{$trainer->display_name} sent a trainer profile for review", "/admin/trainers/{$trainer->id}");
 
         return $trainer;
     }
@@ -64,6 +65,8 @@ class TrainerController extends Controller
 
         return [
             'state' => Access::commercialState($trainer),
+            // The onboarding fee is charged once: only until a first Nexis payment has been confirmed.
+            'onboarding_due' => ! PlatformInvoice::where('trainer_id', $trainer->id)->where('status', 'paid')->exists(),
             'plans' => PlatformPlan::where('is_active', true)->orderBy('price_minor')->get(),
             'subscriptions' => TrainerSubscription::where('trainer_id', $trainer->id)->latest()->get(),
             'invoices' => PlatformInvoice::where('trainer_id', $trainer->id)->latest()->get(),
@@ -99,20 +102,31 @@ class TrainerController extends Controller
         });
     }
 
+    public function platformProofFile(Request $request, string $id)
+    {
+        $trainer = Access::trainer($request->user(), false);
+        $invoice = PlatformInvoice::where('trainer_id', $trainer->id)->whereNotNull('proof_path')->findOrFail($id);
+
+        return \Illuminate\Support\Facades\Storage::disk('local')->response($invoice->proof_path);
+    }
+
     public function platformProof(Request $request, string $id)
     {
         $trainer = Access::trainer($request->user(), false);
         PlatformInvoice::where('trainer_id', $trainer->id)->findOrFail($id);
-        $data = $request->validate(['reference' => 'required|string|max:100', 'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120']);
+        $data = $request->validate(['reference' => 'nullable|string|max:100', 'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120']);
 
-        return DB::transaction(function () use ($request, $trainer, $id, $data) {
+        $invoice = DB::transaction(function () use ($request, $trainer, $id, $data) {
             // Locked, so a plan change cannot void the invoice while the proof is being attached.
             $invoice = PlatformInvoice::where('trainer_id', $trainer->id)->lockForUpdate()->findOrFail($id);
             abort_unless($invoice->status === 'issued', 409, 'This invoice is not awaiting payment.');
-            $invoice->update(['reference' => $data['reference'], 'status' => 'submitted', 'proof_path' => $request->file('proof')->store('proofs/platform', 'local')]);
+            $invoice->update(['reference' => $data['reference'] ?? null, 'status' => 'submitted', 'proof_path' => $request->file('proof')->store('proofs/platform', 'local')]);
 
             return $invoice;
         });
+        \App\Domain\Account\ProofAlert::send($request->user(), "Plan invoice {$invoice->number}", '/admin/invoices', $invoice->amount_minor, $invoice->currency, $invoice->reference, $invoice->proof_path);
+
+        return $invoice;
     }
 
     // ---- operating workspace ----
@@ -155,13 +169,19 @@ class TrainerController extends Controller
     public function client(Request $request, string $id)
     {
         $rel = Access::relationship($request->user(), $id, true);
-        $client = $rel->client->load('user:id,name,email');
+        $client = $rel->client->load('user:id,name,email,photo_path');
         $packages = ClientPackage::where('relationship_id', $rel->id)->latest()->get()
             ->map(fn ($p) => $p->toArray() + ['remaining' => (int) $p->ledger()->sum('delta')]);
 
         return [
             'relationship' => $rel->only(['id', 'status', 'share_nutrition', 'share_progress', 'share_limitations', 'started_at']),
-            'name' => $client->user->name, 'email' => $client->user->email,
+            'name' => $client->user->name, 'email' => $client->user->email, 'photo_url' => $client->user->photoUrl(),
+            // Body details follow the same consent as progress.
+            'age' => $rel->share_progress && $client->date_of_birth ? Carbon::parse($client->date_of_birth)->age : null,
+            'gender' => $rel->share_progress ? $client->gender : null,
+            'sessions' => Appointment::where('relationship_id', $rel->id)->whereIn('status', ['requested', 'confirmed'])
+                ->where('ends_at', '>=', now())->orderBy('starts_at')->limit(5)->get(),
+            'meal_guidance' => \App\Models\MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->latest()->get(),
             'preferences' => $client->preferences,
             'limitations' => $rel->share_limitations ? $client->limitations : null,
             'workouts' => Workout::with('logs')->where('relationship_id', $rel->id)->orderByDesc('scheduled_date')->limit(40)->get(),
@@ -236,7 +256,7 @@ class TrainerController extends Controller
         $q = $request->string('q')->toString();
 
         return Exercise::where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))->where('status', 'published')
-            ->when($q !== '', fn ($query) => $query->where('name', 'like', "%$q%"))->orderBy('name')->limit(200)->get();
+            ->when($q !== '', fn ($query) => $query->where('name', 'like', "%$q%"))->orderBy('name')->limit(1000)->get();
     }
 
     public function saveExercise(Request $request)

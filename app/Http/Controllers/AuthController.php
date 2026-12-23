@@ -33,16 +33,26 @@ class AuthController extends Controller
 {
     public function register(Request $request)
     {
-        $request->merge(['phone' => User::normalizePhone($request->input('phone'))]);
+        // Lowercased before validating, so "unique" compares the address that will actually be stored.
+        $request->merge([
+            'phone' => User::normalizePhone($request->input('phone')),
+            'email' => is_string($email = $request->input('email')) ? Str::lower($email) : $email,
+        ]);
         $data = $request->validate([
-            'name' => 'required|string|max:100',
+            'name' => ['required', 'string', 'min:2', 'max:100', 'regex:/\pL/u'],
             'email' => 'required|email|max:190|unique:users',
             'phone' => ['nullable', 'regex:/^\+[1-9]\d{7,14}$/', 'unique:users'],
             'password' => ['required', 'confirmed', PasswordRule::min(10)],
             'role' => 'required|in:trainer,client', // public signup can never create a Super Admin
             'accept_terms' => 'accepted',
             'ref' => 'nullable|string|max:20', // another trainer's invitation code
-        ], ['phone.regex' => 'Enter your 10-digit mobile number.']);
+        ], [
+            'phone.regex' => 'Enter your 10-digit mobile number.',
+            'name.min' => 'Enter your full name.',
+            'name.regex' => 'Enter your full name.',
+            'email.unique' => 'An account already uses this email. Sign in or reset your password.',
+            'password.confirmed' => 'The two passwords do not match.',
+        ]);
 
         $user = DB::transaction(function () use ($data) {
             $user = new User(['name' => $data['name'], 'email' => Str::lower($data['email']), 'phone' => $data['phone'] ?? null, 'password' => $data['password']]);
@@ -61,8 +71,12 @@ class AuthController extends Controller
             return $user;
         });
 
-        // The account already exists, so a mail outage must not fail sign-up. The user can resend from the app.
-        rescue(fn () => event(new Registered($user)));
+        // Sent after the response, so sign-up does not wait for the mail server. A mail outage must not
+        // fail sign-up either: the user can resend from the app.
+        defer(fn () => rescue(fn () => event(new Registered($user))));
+        if ($user->role === 'trainer') {
+            Access::notifyAdmins("New trainer signed up: {$user->name}", "/admin/trainers/{$user->trainer->id}");
+        }
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
 
@@ -205,8 +219,10 @@ class AuthController extends Controller
     public function forgot(Request $request)
     {
         $request->validate(['email' => 'required|email']);
-        // A send error must not answer differently for existing and unknown addresses.
-        rescue(fn () => Password::sendResetLink(['email' => Str::lower($request->email)]));
+        // Sent after the response: neither a send error nor the time it takes may differ
+        // between existing and unknown addresses.
+        $email = Str::lower($request->email);
+        defer(fn () => rescue(fn () => Password::sendResetLink(['email' => $email])));
 
         return ['message' => 'If that account exists, a reset link has been sent.'];
     }

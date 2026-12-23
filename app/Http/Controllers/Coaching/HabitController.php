@@ -78,9 +78,12 @@ class HabitController extends Controller
             'status' => 'required|in:complete,partial,na', 'note' => 'nullable|string|max:300',
         ]);
 
-        return HabitLog::updateOrCreate(
+        $log = HabitLog::updateOrCreate(
             ['habit_id' => $habit->id, 'logged_on' => $data['logged_on'].' 00:00:00'],
             ['status' => $data['status'], 'note' => $data['note'] ?? null],
         );
+        \App\Domain\Activity::tell($rel, 'habit', 'logged their habits', 'Habits');
+
+        return $log;
     }
 }

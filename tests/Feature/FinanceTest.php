@@ -101,6 +101,22 @@ class FinanceTest extends TestCase
         ]);
     }
 
+    public function test_super_admin_sees_trainee_package_proofs_but_does_not_review_them(): void
+    {
+        Storage::fake('local');
+        $trainer = $this->trainer();
+        [$client] = $this->client($trainer);
+        $this->paid($trainer, $client);
+        $admin = $this->user('super_admin');
+
+        $row = $this->as($admin)->getJson('/api/v1/admin/payments')->assertOk()
+            ->assertJsonPath('0.type', 'package')->assertJsonPath('0.status', 'approved')
+            ->assertJsonPath('0.review_url', null)->assertJsonPath('0.amount_minor', 800000)->json('0');
+        $this->get($row['proof_url'])->assertOk();
+        $this->assertTrue(\App\Models\AuditEvent::where('action', 'payment.proof_viewed')->exists());
+        $this->as($client)->get($row['proof_url'], ['Accept' => 'application/json'])->assertForbidden();
+    }
+
     public function test_refunds_are_compensating_records_that_adjust_credits_and_commission(): void
     {
         Storage::fake('local');

@@ -17,6 +17,9 @@ use App\Models\TrainerProfile;
 use App\Models\TrainerSubscription;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 class RewardTest extends TestCase
@@ -81,8 +84,8 @@ class RewardTest extends TestCase
     {
         $t = $this->trainer();
         $this->as($t->user)->postJson('/api/v1/trainer/rewards', [
-            'rewards_on' => true, 'points_workout' => 10, 'points_referral' => 100, 'points_purchase' => 50,
-        ])->assertOk();
+            'rewards_on' => true, 'points_referral' => 9999, // ignored: only the Super Admin sets amounts
+        ])->assertOk()->assertJsonPath('client_rules.points_referral', 100);
         $package = Package::create(['trainer_id' => $t->id, 'name' => 'Pack', 'price_minor' => 100000, 'session_count' => 5, 'validity_days' => 30]);
         $referrer = $this->client($t);
         $friend = $this->client($t, $referrer->id);
@@ -148,5 +151,50 @@ class RewardTest extends TestCase
         // Choosing again voids that invoice and gives the points back.
         $subscribe($inviter);
         $this->assertSame(500, Points::balance($inviter->id));
+    }
+
+    public function test_only_the_super_admin_sets_how_many_points_each_action_gets(): void
+    {
+        $rules = ['workout' => 25, 'purchase' => 60, 'referral' => 120, 'trainer_referral' => 800, 'trainer_welcome' => 300, 'value_minor' => 200, 'max_percent' => 40];
+        $t = $this->trainer();
+        $this->as($t->user)->postJson('/api/v1/admin/reward-rules', $rules)->assertForbidden();
+        $t->forceFill(['rewards_on' => true])->save();
+        $rel = $this->client($t);
+        $this->assertSame(10, Points::workoutDone($rel, 'before'));
+
+        $this->as($this->user('super_admin')->fresh())->postJson('/api/v1/admin/reward-rules', $rules)->assertOk()->assertJson($rules);
+
+        $this->assertSame(25, Points::workoutDone($rel, 'after'));
+        $this->assertSame(0, Points::workoutDone($rel, 'before')); // already paid at the old rate
+        $this->assertSame(20000, Points::worth(100));
+        $this->as($t->user)->getJson('/api/v1/trainer/rewards')->assertJsonPath('referral_points', 800)->assertJsonPath('client_rules.points_workout', 25);
+    }
+
+    public function test_a_trainer_emails_an_invitation_to_another_trainer(): void
+    {
+        $t = $this->trainer(false);
+        Mail::shouldReceive('raw')->once()->withArgs(fn (string $body) => str_contains($body, 'role=trainer&ref=') && str_contains($body, 'email=new%40example.test'));
+
+        $this->as($t->user)->postJson('/api/v1/trainer/rewards/invite', ['email' => ' New@Example.test '])->assertOk()->assertJsonPath('sent', 'new@example.test');
+        $this->as($t->user)->postJson('/api/v1/trainer/rewards/invite', ['email' => $t->user->email])->assertStatus(422);
+        $this->as($t->user)->postJson('/api/v1/trainer/rewards/invite', ['email' => 'nope'])->assertStatus(422);
+    }
+
+    public function test_admins_hear_of_new_trainers_and_a_proof_needs_no_reference(): void
+    {
+        Storage::fake('local');
+        $admin = $this->user('super_admin');
+        $this->postJson('/api/v1/auth/register', [
+            'name' => 'New Coach', 'email' => 'coach@example.test', 'password' => 'password-123456',
+            'password_confirmation' => 'password-123456', 'role' => 'trainer', 'accept_terms' => true,
+        ], ['Origin' => config('nexis.frontend_url')])->assertCreated();
+        $this->assertDatabaseHas('notices', ['user_id' => $admin->id, 'title' => 'New trainer signed up: New Coach']);
+
+        $t = $this->trainer(false);
+        $plan = PlatformPlan::create(['name' => 'Pro', 'billing_interval' => 'monthly', 'price_minor' => 200000]);
+        $id = $this->as($t->user)->postJson('/api/v1/trainer/subscribe', ['plan_id' => $plan->id, 'accept_terms' => true])->assertSuccessful()->json('id');
+        $this->as($t->user)->post("/api/v1/trainer/invoices/$id/proof", ['proof' => UploadedFile::fake()->image('r.jpg')], ['Accept' => 'application/json'])->assertOk();
+        $this->assertSame('submitted', PlatformInvoice::findOrFail($id)->status);
+        $this->assertDatabaseHas('notices', ['user_id' => $admin->id, 'link' => '/admin/invoices']);
     }
 }

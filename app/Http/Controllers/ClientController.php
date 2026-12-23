@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Activity;
 use App\Domain\Coaching;
 use App\Domain\Discounts;
 use App\Domain\Entitlements\FeatureEvaluator;
@@ -12,6 +13,7 @@ use App\Models\Appointment;
 use App\Models\Checkin;
 use App\Models\ClientInvoice;
 use App\Models\ClientPackage;
+use App\Models\ExerciseGuide;
 use App\Models\Food;
 use App\Models\Goal;
 use App\Models\Invitation;
@@ -148,6 +150,7 @@ class ClientController extends Controller
             Refunds::voidUnpaid($rel, 'The connection ended before payment.', $request->user());
             Access::audit($request->user(), 'connection.ended', $rel);
         });
+        Access::notify($rel->trainer->user_id, "{$request->user()->name} ended the connection", '/trainer/clients');
 
         return $rel;
     }
@@ -155,15 +158,26 @@ class ClientController extends Controller
     public function saveProfile(Request $request)
     {
         $client = Access::client($request->user());
-        $client->update($request->validate([
+        $client->fill($request->validate([
             'timezone' => 'required|timezone', 'weight_unit' => 'required|in:kg,lb',
             'preferences' => 'nullable|string|max:2000', 'limitations' => 'nullable|string|max:2000',
             // Optional: sent only by screens that ask for them, so other saves leave them alone.
             'date_of_birth' => 'sometimes|nullable|date_format:Y-m-d|after:1900-01-01|before:today',
             'gender' => 'sometimes|nullable|in:female,male,other',
         ]));
+        $changed = $client->isDirty(['preferences', 'limitations', 'date_of_birth', 'gender']);
+        $client->save();
+        if ($changed) {
+            Activity::tell(Relationship::where('client_id', $client->id)->where('status', 'active')->first(), 'profile', 'updated their profile');
+        }
 
         return $client;
+    }
+
+    /** Only for what the trainee has chosen to share with the trainer. */
+    private function tellTrainer($client, string $consent, string $kind, string $did, string $tab): void
+    {
+        Activity::tell(Relationship::where('client_id', $client->id)->where('status', 'active')->where($consent, true)->first(), $kind, $did, $tab);
     }
 
     // ---- today and workouts ----
@@ -224,7 +238,15 @@ class ClientController extends Controller
             }
         }
 
+        // Looked up live, so a video the trainer adds later also appears on workouts already published.
+        $trainerId = Relationship::whereKey($workout->relationship_id)->where('status', 'active')->value('trainer_id');
+        $guides = $trainerId ? ExerciseGuide::where('trainer_id', $trainerId)->whereIn('exercise_id', $ids)->get()->keyBy('exercise_id') : collect();
+        // Videos and coaching advice come with a paid package.
+        $locked = $guides->isNotEmpty() && ! ClientPackage::paidFor($workout->client_id, $trainerId);
+
         return $workout->load('logs')->toArray() + [
+            'guides' => (object) ($locked ? [] : $guides->toArray()),
+            'guides_locked' => $locked,
             'available' => Coaching::isAvailable($workout, $request->user()->client->timezone),
             'previous' => (object) $previous,
         ];
@@ -233,10 +255,26 @@ class ClientController extends Controller
     public function logSet(Request $request, string $id, int $exercise, int $set)
     {
         $workout = $this->ownWorkout($request, $id);
-        Access::relationship($request->user(), $workout->relationship_id, true);
+        $rel = Access::relationship($request->user(), $workout->relationship_id, true);
+
+        $started = $workout->started_at;
+        $saved = $this->recordSet($request, $workout, $rel, $exercise, $set);
+        // A first set that was skipped already has its own alert.
+        if (! $started && $saved->status === 'completed') {
+            \App\Domain\Lifecycle::once("workout:{$workout->id}:started", $rel->trainer->user_id,
+                \Illuminate\Support\Str::limit("{$request->user()->name} started a workout: {$workout->title}", 250),
+                "/trainer/clients/{$rel->id}/log?workout={$workout->id}", email: false);
+        }
+
+        return $saved;
+    }
+
+    /** Shared by the trainee and their trainer; the caller has already checked access to the workout. */
+    public function recordSet(Request $request, Workout $workout, Relationship $rel, int $exercise, int $set)
+    {
         $spec = $workout->exercises[$exercise] ?? null;
         abort_unless($spec && $set >= 0 && $set < $spec['sets'], 404);
-        abort_unless(Coaching::isAvailable($workout, $request->user()->client->timezone), 409, 'This workout is not open for logging.');
+        abort_unless(Coaching::isAvailable($workout, $rel->client->timezone), 409, 'This workout is not open for logging.');
 
         $need = fn (string $type) => $spec['tracking_type'] === $type ? 'required_if:status,completed' : 'nullable';
         $data = $request->validate([
@@ -270,8 +308,7 @@ class ClientController extends Controller
         });
 
         // The trainer hears about the first skipped set straight away, once per workout.
-        if ($data['status'] === 'skipped') {
-            $rel = Relationship::find($workout->relationship_id);
+        if ($data['status'] === 'skipped' && $request->user()->role === 'client') {
             \App\Domain\Lifecycle::once("workout:{$workout->id}:set-skipped", $rel->trainer->user_id,
                 \Illuminate\Support\Str::limit("{$request->user()->name} skipped a set in: {$workout->title}", 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
@@ -284,20 +321,34 @@ class ClientController extends Controller
     {
         $workout = $this->ownWorkout($request, $id);
         $rel = Access::relationship($request->user(), $workout->relationship_id, true);
+
+        return $this->closeWorkout($request, $workout, $rel);
+    }
+
+    public function closeWorkout(Request $request, Workout $workout, Relationship $rel)
+    {
         $data = $request->validate(['action' => 'required|in:complete,skip', 'note' => 'required_if:action,skip|nullable|string|max:1000']);
         if (in_array($workout->status, ['completed', 'partial', 'skipped'])) {
             return $workout;
         }
-        abort_unless(Coaching::isAvailable($workout, $request->user()->client->timezone), 409, 'This workout is not open.');
+        abort_unless(Coaching::isAvailable($workout, $rel->client->timezone), 409, 'This workout is not open.');
+        $byTrainer = $request->user()->role === 'trainer';
 
         $planned = array_sum(array_column($workout->exercises, 'sets'));
         $done = $workout->logs()->where('status', 'completed')->count();
         abort_if($data['action'] === 'complete' && $done === 0, 422, 'Log at least one set before finishing.');
         $status = $data['action'] === 'skip' ? 'skipped' : ($done >= $planned ? 'completed' : 'partial');
-        $workout->update(['status' => $status, 'client_note' => $data['note'] ?? null, 'completed_at' => $status === 'skipped' ? null : now()]);
+        // The note belongs to the trainee, so a trainer finishing the workout leaves it alone.
+        $workout->update(['status' => $status, 'completed_at' => $status === 'skipped' ? null : now()]
+            + ($byTrainer ? [] : ['client_note' => $data['note'] ?? null]));
         $did = ['skipped' => 'skipped a workout', 'partial' => 'skipped part of a workout', 'completed' => 'completed a workout'][$status];
-        Access::notify($rel->trainer->user_id, \Illuminate\Support\Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
-            "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
+        if ($byTrainer) {
+            Access::audit($request->user(), 'workout.finished_by_trainer', $workout);
+            Access::notify($rel->client->user_id, \Illuminate\Support\Str::limit("Your trainer logged your workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
+        } else {
+            Access::notify($rel->trainer->user_id, \Illuminate\Support\Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
+                "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
+        }
         $earned = $status === 'completed' ? Points::workoutDone($rel, $workout->id) : 0;
 
         return $workout->toArray() + ['points_earned' => $earned];
@@ -350,7 +401,10 @@ class ClientController extends Controller
                 'fat_g' => $scale($food->fat_g), 'source' => $food->source];
         }, $data['items']);
 
-        return Meal::create($data + ['client_id' => $client->id]);
+        $meal = Meal::create($data + ['client_id' => $client->id]);
+        $this->tellTrainer($client, 'share_nutrition', 'meal', 'logged their food', 'Nutrition');
+
+        return $meal;
     }
 
     public function deleteMeal(Request $request, string $id)
@@ -391,10 +445,13 @@ class ClientController extends Controller
     {
         $client = Access::client($request->user());
 
-        return Measurement::create($request->validate([
+        $measurement = Measurement::create($request->validate([
             'metric' => 'required|string|max:40', 'value' => 'required|numeric|between:0,100000', 'unit' => 'required|string|max:10',
             'measured_on' => 'required|date|before_or_equal:tomorrow',
         ]) + ['client_id' => $client->id]);
+        $this->tellTrainer($client, 'share_progress', 'measurement', 'updated their measurements', 'Progress');
+
+        return $measurement;
     }
 
     public function saveGoal(Request $request, ?string $id = null)
@@ -408,7 +465,10 @@ class ClientController extends Controller
             return tap(Goal::where('client_id', $client->id)->findOrFail($id))->update($data);
         }
 
-        return Goal::create($data + ['client_id' => $client->id]);
+        $goal = Goal::create($data + ['client_id' => $client->id]);
+        $this->tellTrainer($client, 'share_progress', 'goal', 'added a new goal', 'Progress');
+
+        return $goal;
     }
 
     public function checkin(Request $request, FeatureEvaluator $features)
@@ -423,6 +483,8 @@ class ClientController extends Controller
         $checkin = Checkin::updateOrCreate(['relationship_id' => $rel->id, 'checked_on' => now($client->timezone)->toDateString().' 00:00:00'], $data);
         if ($checkin->pain_flag) {
             Access::notify($rel->trainer->user_id, "{$request->user()->name} reported pain in a check-in", "/trainer/clients/{$rel->id}");
+        } else {
+            Activity::tell($rel, 'checkin', 'sent a check-in');
         }
 
         return $checkin;
@@ -436,11 +498,14 @@ class ClientController extends Controller
         $rels = Relationship::where('client_id', $client->id)->get();
         $active = $rels->firstWhere('status', 'active');
         $balance = $active ? Points::balance($active->id) : 0;
+        $rules = Points::rules();
 
         return [
-            'points' => $active && ($active->trainer->rewards_on || $balance > 0) ? $active->trainer->only(['rewards_on', 'points_workout', 'points_referral', 'points_purchase']) + [
-                'balance' => $balance, 'value_minor' => config('nexis.points.value_minor'),
-                'max_percent' => config('nexis.points.max_percent'), 'history' => Points::history($active->id),
+            'points' => $active && ($active->trainer->rewards_on || $balance > 0) ? [
+                'rewards_on' => (bool) $active->trainer->rewards_on, 'points_workout' => $rules['workout'],
+                'points_referral' => $rules['referral'], 'points_purchase' => $rules['purchase'],
+                'balance' => $balance, 'value_minor' => $rules['value_minor'],
+                'max_percent' => $rules['max_percent'], 'history' => Points::history($active->id),
             ] : null,
             'packages' => $active ? Package::where('trainer_id', $active->trainer_id)->where('is_active', true)->orderBy('price_minor')->get()
                 ->map(fn ($p) => $p->toArray() + ['discount_minor' => Discounts::for($active, $p)['discount_minor']]) : [],
