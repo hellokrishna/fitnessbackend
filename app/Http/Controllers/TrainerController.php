@@ -79,7 +79,7 @@ class TrainerController extends Controller
 
         return DB::transaction(function () use ($trainer, $plan) {
             $trainer->newQuery()->lockForUpdate()->find($trainer->id);
-            if ($open = PlatformInvoice::where('trainer_id', $trainer->id)->whereIn('status', ['issued', 'submitted'])->first()) {
+            if ($open = PlatformInvoice::where('trainer_id', $trainer->id)->whereIn('status', ['issued', 'submitted'])->lockForUpdate()->first()) {
                 abort_if($open->status === 'submitted', 409, 'A payment is already awaiting review.');
                 $open->update(['status' => 'void']);
                 \App\Domain\Points::release($trainer->id, $open->id);
@@ -102,12 +102,17 @@ class TrainerController extends Controller
     public function platformProof(Request $request, string $id)
     {
         $trainer = Access::trainer($request->user(), false);
-        $invoice = PlatformInvoice::where('trainer_id', $trainer->id)->findOrFail($id);
-        abort_unless($invoice->status === 'issued', 409, 'This invoice is not awaiting payment.');
+        PlatformInvoice::where('trainer_id', $trainer->id)->findOrFail($id);
         $data = $request->validate(['reference' => 'required|string|max:100', 'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120']);
-        $invoice->update(['reference' => $data['reference'], 'status' => 'submitted', 'proof_path' => $request->file('proof')->store('proofs/platform', 'local')]);
 
-        return $invoice;
+        return DB::transaction(function () use ($request, $trainer, $id, $data) {
+            // Locked, so a plan change cannot void the invoice while the proof is being attached.
+            $invoice = PlatformInvoice::where('trainer_id', $trainer->id)->lockForUpdate()->findOrFail($id);
+            abort_unless($invoice->status === 'issued', 409, 'This invoice is not awaiting payment.');
+            $invoice->update(['reference' => $data['reference'], 'status' => 'submitted', 'proof_path' => $request->file('proof')->store('proofs/platform', 'local')]);
+
+            return $invoice;
+        });
     }
 
     // ---- operating workspace ----
@@ -133,12 +138,13 @@ class TrainerController extends Controller
     public function clients(Request $request)
     {
         $t = Access::trainer($request->user());
+        $request->validate(['status' => 'nullable|string|max:20', 'q' => 'nullable|string|max:100']);
         $status = $request->string('status', 'active')->toString();
         $q = $request->string('q')->toString();
 
         return Relationship::with('client.user:id,name,email')->where('trainer_id', $t->id)->where('status', $status)
             ->when($q !== '', fn ($query) => $query->whereHas('client.user', fn ($u) => $u->where('name', 'like', "%$q%")))
-            ->latest()->paginate(25)->through(fn ($r) => [
+            ->latest()->paginate(min(500, max(1, $request->integer('per_page', 25))))->through(fn ($r) => [
                 'id' => $r->id, 'status' => $r->status, 'name' => $r->client->user->name, 'email' => $r->client->user->email,
                 'started_at' => $r->started_at,
                 // Last activity = most recent completed workout.
@@ -180,12 +186,16 @@ class TrainerController extends Controller
     {
         $t = Access::trainer($request->user());
         $data = $request->validate(['decision' => 'required|in:accept,decline']);
-        $rel = Relationship::where('trainer_id', $t->id)->where('status', 'requested')->findOrFail($id);
-        if ($data['decision'] === 'accept') {
-            ConnectionRules::activate($rel);
-        } else {
-            $rel->update(['status' => 'declined']);
-        }
+        $rel = DB::transaction(function () use ($t, $id, $data) {
+            $rel = Relationship::where('trainer_id', $t->id)->where('status', 'requested')->lockForUpdate()->findOrFail($id);
+            if ($data['decision'] === 'accept') {
+                ConnectionRules::activate($rel);
+            } else {
+                $rel->update(['status' => 'declined']);
+            }
+
+            return $rel;
+        });
         Access::audit($request->user(), "connection.{$data['decision']}", $rel);
         Access::notify($rel->client->user_id, "Your connection request was {$data['decision']}ed", '/client/connection');
 
@@ -222,6 +232,7 @@ class TrainerController extends Controller
     public function exercises(Request $request)
     {
         $t = Access::trainer($request->user());
+        $request->validate(['q' => 'nullable|string|max:100']);
         $q = $request->string('q')->toString();
 
         return Exercise::where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))->where('status', 'published')

@@ -104,12 +104,15 @@ class GrowthController extends Controller
 
             return tap(PromoCode::where('trainer_id', $t->id)->findOrFail($id))->update($data);
         }
-        $request->merge(['code' => Str::upper(trim((string) $request->input('code')))]);
+        if (is_string($request->input('code'))) {
+            $request->merge(['code' => Str::upper(trim($request->input('code')))]);
+        }
         $data = $request->validate([
             'code' => ['required', 'regex:/^[A-Z0-9]{3,20}$/', Rule::unique('promo_codes')->where('trainer_id', $t->id)],
             'percent' => 'required|integer|between:1,90',
             'package_id' => ['nullable', 'string', Rule::exists('packages', 'id')->where('trainer_id', $t->id)],
-            'max_uses' => 'nullable|integer|between:1,100000', 'expires_on' => 'nullable|date|after_or_equal:today',
+            'max_uses' => 'nullable|integer|between:1,100000',
+            'expires_on' => 'nullable|date|after_or_equal:'.now($t->timezone ?: config('app.timezone'))->toDateString(),
         ], ['code.regex' => 'Use 3 to 20 letters and numbers.', 'code.unique' => 'You already have that code.']);
 
         return PromoCode::create($data + ['trainer_id' => $t->id]);

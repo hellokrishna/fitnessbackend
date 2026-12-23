@@ -24,6 +24,10 @@ use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password as PasswordRule;
 use Illuminate\Validation\ValidationException;
+use Laravel\Passkeys\Actions\GenerateVerificationOptions;
+use Laravel\Passkeys\Actions\VerifyPasskey;
+use Laravel\Passkeys\Http\Requests\PasskeyVerificationRequest;
+use Laravel\Passkeys\Support\WebAuthn;
 
 class AuthController extends Controller
 {
@@ -57,7 +61,8 @@ class AuthController extends Controller
             return $user;
         });
 
-        event(new Registered($user));
+        // The account already exists, so a mail outage must not fail sign-up. The user can resend from the app.
+        rescue(fn () => event(new Registered($user)));
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
 
@@ -92,7 +97,12 @@ class AuthController extends Controller
         if (! $totp) {
             $code = (string) random_int(100000, 999999);
             $entry['hash'] = Hash::make($code);
-            Mail::raw("Your Nexis admin sign-in code is $code. It expires in 10 minutes.", fn ($m) => $m->to($user->email)->subject('Nexis sign-in code'));
+            try {
+                Mail::raw("Your Nexis admin sign-in code is $code. It expires in 10 minutes.", fn ($m) => $m->to($user->email)->subject('Nexis sign-in code'));
+            } catch (\Throwable $e) {
+                report($e);
+                abort(503, 'The sign-in code could not be sent. Try again later.');
+            }
         }
         Cache::put("mfa:$challenge", $entry, now()->addMinutes(10));
 
@@ -128,6 +138,26 @@ class AuthController extends Controller
         return $this->payload($user);
     }
 
+    // ---- passkeys (fingerprint, face or device PIN) ----
+
+    public function passkeyOptions(Request $request, GenerateVerificationOptions $generate)
+    {
+        $options = $generate();
+        $request->session()->put('passkey.verification_options', WebAuthn::toJson($options));
+
+        return ['options' => WebAuthn::toBrowserArray($options)];
+    }
+
+    /** The device checks the person's biometric or PIN and holds the key, so this counts as both factors. */
+    public function passkeyLogin(PasskeyVerificationRequest $request, VerifyPasskey $verify)
+    {
+        $user = $verify($request->credential(), $request->verificationOptions())->user;
+        abort_if(in_array($user->status, ['suspended', 'closed']), 403, 'This account is not active.');
+        abort_unless(in_array($user->role, ['trainer', 'client']), 403, 'Sign in with your password.');
+
+        return response()->json($this->signIn($request, $user));
+    }
+
     public function logout(Request $request)
     {
         // Push notifications for this account must stop on a device once it signs out.
@@ -158,7 +188,12 @@ class AuthController extends Controller
     public function resend(Request $request)
     {
         if (! $request->user()->hasVerifiedEmail()) {
-            $request->user()->sendEmailVerificationNotification();
+            try {
+                $request->user()->sendEmailVerificationNotification();
+            } catch (\Throwable $e) {
+                report($e);
+                abort(503, 'The verification email could not be sent. Try again later.');
+            }
         }
 
         return response()->noContent();
@@ -167,7 +202,8 @@ class AuthController extends Controller
     public function forgot(Request $request)
     {
         $request->validate(['email' => 'required|email']);
-        Password::sendResetLink(['email' => Str::lower($request->email)]);
+        // A send error must not answer differently for existing and unknown addresses.
+        rescue(fn () => Password::sendResetLink(['email' => Str::lower($request->email)]));
 
         return ['message' => 'If that account exists, a reset link has been sent.'];
     }
@@ -178,6 +214,9 @@ class AuthController extends Controller
         $status = Password::reset($data, function (User $user, string $password) {
             $user->forceFill(['password' => $password, 'remember_token' => Str::random(60)])->save();
             DB::table('sessions')->where('user_id', $user->id)->delete();
+            \App\Models\PushSubscription::where('user_id', $user->id)->delete();
+            // A reset is how someone takes an account back, so devices added by anyone else must go too.
+            $user->passkeys()->delete();
             AccountSecurity::of($user->id)->update(['password_set' => true]);
             Access::notify($user->id, 'Your password was changed', null, essential: true);
         });

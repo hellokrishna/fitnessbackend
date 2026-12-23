@@ -86,7 +86,7 @@ class FoodRecognition extends Module
 
             return ['food_id' => null, 'name' => $c['name'], 'serving_label' => $c['portion_description'] ?? 'estimated portion',
                 'servings' => (float) $c['servings'], 'kcal' => $c['kcal'] ?? null, 'protein_g' => $c['protein_g'] ?? null,
-                'carbs_g' => $c['carbs_g'] ?? null, 'fat_g' => $c['fat_g'] ?? null, 'source' => 'AI photo estimate, confirmed by client'];
+                'carbs_g' => $c['carbs_g'] ?? null, 'fat_g' => $c['fat_g'] ?? null, 'source' => 'AI photo estimate, confirmed by trainee'];
         }, $output['candidates']);
 
         return Meal::create(['client_id' => $request->client_id, 'meal_type' => $decision['meal_type'], 'eaten_on' => $decision['eaten_on'], 'items' => $items]);

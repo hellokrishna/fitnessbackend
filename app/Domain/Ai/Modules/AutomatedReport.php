@@ -10,7 +10,7 @@ class AutomatedReport extends RecordsModule
 {
     public function instructions(): string
     {
-        return 'Draft a client progress report narrative from the supplied metrics and records only. Do not restate numbers that are not supplied. '
+        return 'Draft a trainee progress report narrative from the supplied metrics and records only. Do not restate numbers that are not supplied. '
             .'Return JSON: {"title": string, "sections": [{"heading": string, "body": string, "refs": [ref]}]}.';
     }
 

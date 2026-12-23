@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Account\Legal;
+use App\Domain\Refunds;
 use App\Models\AbuseReport;
 use App\Models\AccountSecurity;
 use App\Models\ClosureRequest;
@@ -107,7 +108,10 @@ class PlatformController extends Controller
         $relationshipIds = (clone $active)->pluck('id');
         DB::table('appointments')->whereIn('relationship_id', $relationshipIds)->whereIn('status', ['requested', 'confirmed'])
             ->where('starts_at', '>', now())->update(['status' => 'cancelled', 'updated_at' => now()]);
+        DB::table('workouts')->whereIn('relationship_id', $relationshipIds)->whereIn('status', ['scheduled', 'in_progress'])
+            ->update(['status' => 'cancelled', 'updated_at' => now()]);
         foreach ($active->with(['trainer', 'client'])->get() as $rel) {
+            Refunds::voidUnpaid($rel, 'The account was closed before payment.', $user);
             Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id,
                 'A connection ended because an account was closed');
             $rel->update(['status' => 'ended', 'ended_at' => now()]);
@@ -122,6 +126,7 @@ class PlatformController extends Controller
         DB::table('sessions')->where('user_id', $user->id)->delete();
         DB::table('password_reset_tokens')->where('email', $user->email)->delete();
         PushSubscription::where('user_id', $user->id)->delete();
+        $user->passkeys()->delete();
         NoticeDelivery::where('user_id', $user->id)->where('status', 'pending')->update(['status' => 'skipped']);
         AccountSecurity::where('user_id', $user->id)->delete();
         $user->forceFill([

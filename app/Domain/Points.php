@@ -92,7 +92,7 @@ class Points
         $rel = $invoice->relationship;
         self::release($rel->id, $invoice->id);
         self::settle($rel->id, "package:{$invoice->id}", 0, 'Package refunded');
-        if ($rel->referred_by && ! ClientInvoice::where('relationship_id', $rel->id)->where('status', 'paid')->exists()) {
+        if ($rel->referred_by && ! ClientInvoice::where('relationship_id', $rel->id)->whereIn('status', ['paid', 'part_refunded'])->exists()) {
             self::settle($rel->referred_by, "referral:{$rel->id}", 0, 'Referred friend was refunded');
         }
     }

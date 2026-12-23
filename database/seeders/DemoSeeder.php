@@ -30,7 +30,7 @@ class DemoSeeder extends Seeder
 
         $make('super_admin', 'Demo Admin', 'admin@demo.local');
         $trainerUser = $make('trainer', 'Demo Trainer', 'trainer@demo.local');
-        $clientUser = $make('client', 'Demo Client', 'client@demo.local');
+        $clientUser = $make('client', 'Demo Trainee', 'client@demo.local');
         ClientProfile::firstOrCreate(['user_id' => $clientUser->id]);
 
         $trainer = TrainerProfile::updateOrCreate(['user_id' => $trainerUser->id], [

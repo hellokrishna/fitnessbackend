@@ -8,6 +8,7 @@ use App\Domain\Entitlements\FeatureEvaluator;
 use App\Models\Appointment;
 use App\Models\AvailabilityRule;
 use App\Models\ChatBlock;
+use App\Models\ClientInvoice;
 use App\Models\Meal;
 use App\Models\Message;
 use App\Models\MessageAttachment;
@@ -136,10 +137,12 @@ class SharedController extends Controller
         $allowed = $user->role === 'trainer'
             ? ['requested' => ['confirm', 'reject', 'cancel'], 'confirmed' => ['cancel', 'completed', 'no_show']]
             : ['requested' => ['cancel'], 'confirmed' => ['cancel']];
-        abort_unless(in_array($data['action'], $allowed[$appointment->status] ?? []), 409, 'That change is not allowed for this appointment.');
-        abort_if(in_array($data['action'], ['completed', 'no_show']) && $appointment->starts_at->isFuture(), 409, 'Attendance cannot be recorded before the session starts.');
-
-        $charged = DB::transaction(function () use ($appointment, $data) {
+        $charged = DB::transaction(function () use (&$appointment, $data, $allowed, $user) {
+            // Checked on the locked row, so a cancel and a completion cannot both go through.
+            $appointment = Appointment::lockForUpdate()->findOrFail($appointment->id);
+            abort_unless(in_array($data['action'], $allowed[$appointment->status] ?? []), 409, 'That change is not allowed for this appointment.');
+            abort_if(in_array($data['action'], ['completed', 'no_show']) && $appointment->starts_at->isFuture(), 409, 'Attendance cannot be recorded before the session starts.');
+            abort_if($user->role === 'client' && $appointment->status === 'confirmed' && $appointment->starts_at->isPast(), 409, 'This session has already started, so it can no longer be cancelled.');
             $appointment->update(['status' => ['confirm' => 'confirmed', 'reject' => 'rejected', 'cancel' => 'cancelled'][$data['action']] ?? $data['action']]);
 
             return ($data['consume_credit'] ?? false) && in_array($data['action'], ['completed', 'no_show']) ? Billing::consumeCredit($appointment) : null;
@@ -167,8 +170,14 @@ class SharedController extends Controller
         if ($data['decision'] === 'verify') {
             $result = Billing::verifyClientPayment($proof, $data['amount_minor'], $request->user());
         } else {
-            abort_unless($proof->status === 'submitted', 409, 'This proof has already been reviewed.');
-            $proof->update(['status' => 'rejected', 'review_note' => $data['note']]);
+            $proof = DB::transaction(function () use ($proof, $data) {
+                ClientInvoice::lockForUpdate()->find($proof->invoice_id); // same lock order as verification
+                $proof = PaymentProof::lockForUpdate()->findOrFail($proof->id);
+                abort_unless($proof->status === 'submitted', 409, 'This proof has already been reviewed.');
+                $proof->update(['status' => 'rejected', 'review_note' => $data['note']]);
+
+                return $proof;
+            });
             Access::audit($request->user(), 'payment.rejected', $proof, ['note' => $data['note']]);
             $result = $proof;
         }

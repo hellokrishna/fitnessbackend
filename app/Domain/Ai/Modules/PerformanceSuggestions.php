@@ -51,7 +51,7 @@ class PerformanceSuggestions extends Module
 
     public function validate(array $output, array $context, AiRequest $request, bool $draft): array
     {
-        foreach ($output['suggestions'] ?? [] as $i => $s) {
+        foreach (is_array($output['suggestions'] ?? null) ? $output['suggestions'] : [] as $i => $s) {
             if (is_int($s['reps'] ?? null)) {
                 $output['suggestions'][$i]['reps'] = (string) $s['reps'];
             }

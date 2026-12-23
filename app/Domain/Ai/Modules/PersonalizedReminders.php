@@ -29,7 +29,7 @@ class PersonalizedReminders extends Module
     {
         $rel = $this->relationship($request, $request->input['relationship_id']);
         if (! AiConsent::has($rel->client_id, 'reminders')) {
-            throw new AiFailure('client_ai_consent_missing', 'denied', 'This client has not opted in to AI-suggested reminders.');
+            throw new AiFailure('client_ai_consent_missing', 'denied', 'This trainee has not opted in to AI-suggested reminders.');
         }
         $tz = $rel->client->timezone;
         $upcoming = Workout::where('relationship_id', $rel->id)->where('status', 'scheduled')

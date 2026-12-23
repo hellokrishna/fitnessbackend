@@ -122,7 +122,11 @@ class AiController extends Controller
         $t = Access::trainer($request->user());
         $input = $request->validate((new EquipmentFiltering)->rules());
 
-        return (new EquipmentFiltering)->match(new AiRequest(['trainer_id' => $t->id, 'input' => $input]));
+        try {
+            return (new EquipmentFiltering)->match(new AiRequest(['trainer_id' => $t->id, 'input' => $input]));
+        } catch (\App\Domain\Ai\AiFailure $e) {
+            abort($e->errorCode === 'record_unavailable' ? 404 : 422, $e->getMessage());
+        }
     }
 
     // ---- client ----

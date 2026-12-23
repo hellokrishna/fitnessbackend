@@ -40,7 +40,7 @@ class Legal
     {
         return $doc === 'terms' ? <<<'TXT'
         1. What Nexis provides
-        Nexis Trainer is software that independent personal trainers use to coach their clients. Each trainer is responsible for the coaching they provide. Nexis does not employ trainers.
+        Nexis Trainer is software that independent personal trainers use to coach their trainees. Each trainer is responsible for the coaching they provide. Nexis does not employ trainers.
 
         2. Not medical advice
         Workouts, nutrition logs and messages are not medical advice. Speak to a qualified health professional before starting or changing exercise or diet, and stop if you feel pain or unwell. In an emergency contact local emergency services.
@@ -49,7 +49,7 @@ class Legal
         Keep your sign-in details private, give accurate information and tell us if you think your account has been accessed without permission.
 
         4. Payments
-        Client fees are agreed with and paid to the trainer. Trainers pay Nexis for the platform separately. Refund rules are not yet defined in this draft.
+        Trainee fees are agreed with and paid to the trainer. Trainers pay Nexis for the platform separately. Refund rules are not yet defined in this draft.
 
         5. Acceptable use
         Do not upload unlawful, abusive or harmful content, or try to access other people's data. Accounts that do so may be suspended.

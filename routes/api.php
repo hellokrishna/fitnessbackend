@@ -19,6 +19,8 @@ Route::prefix('v1')->group(function () {
         Route::post('auth/register', [AuthController::class, 'register']);
         Route::post('auth/login', [AuthController::class, 'login']);
         Route::post('auth/mfa', [AuthController::class, 'mfa']);
+        Route::get('auth/passkey/options', [AuthController::class, 'passkeyOptions']);
+        Route::post('auth/passkey', [AuthController::class, 'passkeyLogin']);
         Route::post('auth/password/forgot', [AuthController::class, 'forgot']);
         Route::post('auth/password/reset', [AuthController::class, 'reset']);
         Route::get('invitations/{token}/preview', [ClientController::class, 'previewInvite']);
@@ -122,6 +124,7 @@ Route::prefix('v1')->group(function () {
             Route::get('referral', [GrowthController::class, 'referralLink']);
             Route::post('packages/{id}', [ClientController::class, 'choosePackage']);
             Route::post('invoices/{id}/proof', [ClientController::class, 'submitProof']);
+            Route::post('invoices/{id}/cancel', [ClientController::class, 'cancelInvoice']);
         });
 
         Route::middleware('role:trainer,client')->group(function () {

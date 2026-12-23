@@ -74,7 +74,7 @@ class TimelineController extends Controller
                 }
             }
             if ($w->client_note) {
-                $performance[] = "Client note: {$w->client_note}";
+                $performance[] = "Trainee note: {$w->client_note}";
             }
             if ($w->trainer_review) {
                 $performance[] = "Your feedback: {$w->trainer_review}";
@@ -130,7 +130,7 @@ class TimelineController extends Controller
         }
 
         foreach (TrainerNote::where('relationship_id', $rel->id)->get() as $n) {
-            $add('note', $n->created_at, $n->shared ? 'Note shared with client' : 'Private note', $n->body);
+            $add('note', $n->created_at, $n->shared ? 'Note shared with trainee' : 'Private note', $n->body);
         }
 
         // Message metadata only: counts per day, never the text.

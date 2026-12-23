@@ -48,6 +48,11 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::delete('sessions', [AccountController::class, 'revokeOtherSessions']);
         Route::delete('sessions/{key}', [AccountController::class, 'revokeSession']);
         Route::post('password', [AccountController::class, 'changePassword']);
+        Route::middleware('role:trainer,client')->group(function () {
+            Route::post('passkeys/options', [AccountController::class, 'passkeyOptions']);
+            Route::post('passkeys', [AccountController::class, 'savePasskey']);
+            Route::delete('passkeys/{id}', [AccountController::class, 'deletePasskey'])->whereNumber('id');
+        });
         Route::post('mfa/setup', [AccountController::class, 'mfaSetup']);
         Route::post('mfa/confirm', [AccountController::class, 'mfaConfirm'])->middleware('throttle:auth');
         Route::post('mfa/disable', [AccountController::class, 'mfaDisable'])->middleware('throttle:auth');

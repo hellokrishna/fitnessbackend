@@ -7,6 +7,7 @@ use App\Domain\Coaching;
 use App\Domain\Discounts;
 use App\Domain\Entitlements\FeatureEvaluator;
 use App\Domain\Points;
+use App\Domain\Refunds;
 use App\Models\Appointment;
 use App\Models\Checkin;
 use App\Models\ClientInvoice;
@@ -58,7 +59,7 @@ class ClientController extends Controller
     public function previewInvite(string $token)
     {
         $trainer = TrainerProfile::findOrFail($this->usableInvite($token)->trainer_id);
-        abort_unless(Access::operational($trainer), 404, 'This trainer is not accepting clients.');
+        abort_unless(Access::operational($trainer), 404, 'This trainer is not accepting trainees.');
 
         return $trainer->only(['display_name', 'bio', 'specialties', 'experience']) + ['packages' => GrowthController::packagesOf($trainer)];
     }
@@ -74,7 +75,7 @@ class ClientController extends Controller
             $invite = $this->usableInvite($token, true);
             abort_if($invite->email && $invite->email !== $request->user()->email, 403, 'This invitation was sent to a different email address.');
             $trainer = TrainerProfile::findOrFail($invite->trainer_id);
-            abort_unless(Access::operational($trainer), 409, 'This trainer is not accepting clients.');
+            abort_unless(Access::operational($trainer), 409, 'This trainer is not accepting trainees.');
 
             $rel = Relationship::firstOrNew(['trainer_id' => $trainer->id, 'client_id' => $client->id]);
             if ($rel->status === 'active') {
@@ -90,7 +91,7 @@ class ClientController extends Controller
                 $invite->increment('uses');
             }
             Access::audit($request->user(), 'connection.accept_invite', $rel, $consent);
-            Access::notify($trainer->user_id, "{$request->user()->name} joined your client list", "/trainer/clients/{$rel->id}");
+            Access::notify($trainer->user_id, "{$request->user()->name} joined your trainee list", "/trainer/clients/{$rel->id}");
 
             return $rel;
         });
@@ -144,6 +145,7 @@ class ClientController extends Controller
             $rel->update(['status' => 'ended', 'ended_at' => now()]);
             Workout::where('relationship_id', $rel->id)->whereIn('status', ['scheduled', 'in_progress'])->update(['status' => 'cancelled']);
             Appointment::where('relationship_id', $rel->id)->whereIn('status', ['requested', 'confirmed'])->where('starts_at', '>', now())->update(['status' => 'cancelled']);
+            Refunds::voidUnpaid($rel, 'The connection ended before payment.', $request->user());
             Access::audit($request->user(), 'connection.ended', $rel);
         });
 
@@ -168,7 +170,8 @@ class ClientController extends Controller
         $client = Access::client($request->user());
         $today = now($client->timezone)->toDateString();
         $workouts = Workout::with('assignment')->where('client_id', $client->id)->whereNotIn('status', ['cancelled'])
-            ->whereHas('assignment', fn ($q) => $q->where('status', 'active'))->orderBy('scheduled_date')->orderBy('sequence_index')->get();
+            ->whereHas('assignment', fn ($q) => $q->where('status', 'active'))
+            ->whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))->orderBy('scheduled_date')->orderBy('sequence_index')->get();
         $current = $workouts->first(fn ($w) => ! in_array($w->status, Coaching::DONE) && Coaching::isAvailable($w, $client->timezone));
         $relIds = Relationship::where('client_id', $client->id)->pluck('id');
 
@@ -191,7 +194,11 @@ class ClientController extends Controller
     {
         $client = Access::client($request->user());
 
-        return Workout::where('client_id', $client->id)->orderByDesc('scheduled_date')->paginate(40);
+        // Newest first, so without a page number the one holding today is shown rather than the far future.
+        $mine = fn () => Workout::where('client_id', $client->id);
+        $page = $request->integer('page') ?: intdiv($mine()->whereDate('scheduled_date', '>', now($client->timezone)->toDateString())->count(), 40) + 1;
+
+        return $mine()->orderByDesc('scheduled_date')->paginate(40, ['*'], 'page', $page);
     }
 
     private function ownWorkout(Request $request, string $id): Workout
@@ -296,6 +303,7 @@ class ClientController extends Controller
 
     public function foods(Request $request)
     {
+        $request->validate(['q' => 'nullable|string|max:100']);
         $q = $request->string('q')->toString();
 
         return Food::where(fn ($w) => $w->whereNull('owner_user_id')->orWhere('owner_user_id', $request->user()->id))->where('status', 'published')
@@ -306,7 +314,7 @@ class ClientController extends Controller
     {
         Access::client($request->user());
 
-        return Food::create($request->validate(CatalogRules::food()) + ['owner_user_id' => $request->user()->id, 'source' => 'Entered by client']);
+        return Food::create($request->validate(CatalogRules::food()) + ['owner_user_id' => $request->user()->id, 'source' => 'Entered by trainee']);
     }
 
     public function meals(Request $request)
@@ -327,7 +335,7 @@ class ClientController extends Controller
         $data['items'] = array_map(function ($item) use ($request) {
             if (empty($item['food_id'])) {
                 return ['food_id' => null, 'name' => $item['name'], 'serving_label' => 'portion', 'servings' => 1.0, 'kcal' => (float) $item['kcal'],
-                    'protein_g' => null, 'carbs_g' => null, 'fat_g' => null, 'source' => 'Entered by client'];
+                    'protein_g' => null, 'carbs_g' => null, 'fat_g' => null, 'source' => 'Entered by trainee'];
             }
             $food = Food::where(fn ($w) => $w->whereNull('owner_user_id')->orWhere('owner_user_id', $request->user()->id))->findOrFail($item['food_id']);
             $scale = fn ($v) => $v === null ? null : round($v * $item['servings'], 1);
@@ -436,7 +444,7 @@ class ClientController extends Controller
 
         return DB::transaction(function () use ($rel, $package, $code, $usePoints) {
             Relationship::whereKey($rel->id)->lockForUpdate()->first(); // one discount cannot be taken twice
-            $open = ClientInvoice::where('relationship_id', $rel->id)->where('status', 'issued')->where('terms->package_id', $package->id)->first();
+            $open = ClientInvoice::where('relationship_id', $rel->id)->where('status', 'issued')->where('terms->package_id', $package->id)->lockForUpdate()->first();
             if ($open && ! $code && (! $usePoints || isset($open->terms['points_used']))) {
                 return $open;
             }
@@ -469,19 +477,38 @@ class ClientController extends Controller
         });
     }
 
+    /** An unpaid invoice the client no longer wants; points and promo code uses on it are freed. */
+    public function cancelInvoice(Request $request, string $id)
+    {
+        $client = Access::client($request->user());
+        $invoice = ClientInvoice::whereHas('relationship', fn ($q) => $q->where('client_id', $client->id))->findOrFail($id);
+
+        return DB::transaction(function () use ($request, $invoice) {
+            $invoice = ClientInvoice::lockForUpdate()->findOrFail($invoice->id);
+            abort_if(PaymentProof::where('invoice_id', $invoice->id)->where('status', 'submitted')->exists(), 409, 'You already sent a payment, so this invoice cannot be cancelled.');
+
+            return Refunds::void($invoice, 'Cancelled by the trainee', $request->user());
+        });
+    }
+
     public function submitProof(Request $request, string $id)
     {
         $client = Access::client($request->user());
         $invoice = ClientInvoice::whereHas('relationship', fn ($q) => $q->where('client_id', $client->id)->where('status', 'active'))->findOrFail($id);
-        abort_unless(in_array($invoice->status, ['issued', 'partially_paid']), 409, 'This invoice is not open for payment.');
-        abort_if(PaymentProof::where('invoice_id', $invoice->id)->where('status', 'submitted')->exists(), 409, 'A proof is already awaiting review.');
         $data = $request->validate([
             'amount_minor' => 'required|integer|min:1|max:'.($invoice->amount_minor - $invoice->paid_minor),
             'reference' => 'nullable|string|max:100', 'paid_on' => 'required|date|before_or_equal:tomorrow',
             'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120',
         ]);
         unset($data['proof']);
-        $proof = PaymentProof::create($data + ['invoice_id' => $invoice->id, 'proof_path' => $request->file('proof')->store('proofs/client', 'local')]);
+        $proof = DB::transaction(function () use ($request, $invoice, $data) {
+            // Locked, so a void or a second upload cannot slip in between the checks and the insert.
+            $invoice = ClientInvoice::lockForUpdate()->findOrFail($invoice->id);
+            abort_unless(in_array($invoice->status, ['issued', 'partially_paid']), 409, 'This invoice is not open for payment.');
+            abort_if(PaymentProof::where('invoice_id', $invoice->id)->where('status', 'submitted')->exists(), 409, 'A proof is already awaiting review.');
+
+            return PaymentProof::create($data + ['invoice_id' => $invoice->id, 'proof_path' => $request->file('proof')->store('proofs/client', 'local')]);
+        });
         Access::notify($invoice->relationship->trainer->user_id, "Payment proof from {$request->user()->name}", '/trainer/payments');
 
         return $proof;

@@ -26,7 +26,7 @@ class Billing
                 return $existing;
             }
             abort_unless($proof->status === 'submitted', 409, 'This proof has already been reviewed.');
-            abort_if(in_array($invoice->status, ['void', 'refunded', 'part_refunded']), 409, 'This invoice is closed. Ask the client to choose the package again.');
+            abort_if(in_array($invoice->status, ['void', 'refunded', 'part_refunded']), 409, 'This invoice is closed. Ask the trainee to choose the package again.');
             abort_if($amountMinor > $invoice->amount_minor - $invoice->paid_minor, 422, 'Amount exceeds the outstanding balance.');
 
             $payment = Payment::create([

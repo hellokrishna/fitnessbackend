@@ -7,9 +7,9 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
-class User extends Authenticatable implements MustVerifyEmail
+class User extends Authenticatable implements MustVerifyEmail, \Laravel\Passkeys\Contracts\PasskeyUser
 {
-    use HasFactory, Notifiable;
+    use HasFactory, Notifiable, \Laravel\Passkeys\PasskeyAuthenticatable;
 
     // role and status are deliberately not mass assignable
     protected $fillable = ['name', 'email', 'password', 'phone'];

@@ -198,7 +198,7 @@ class Notifier
             $has('/nutrition') => 'Nutrition update',
             $has('/habits') => 'Habit update',
             $has('/connection') => 'Connection update',
-            $has('/clients') => 'Client update',
+            $has('/clients') => 'Trainee update',
             default => 'Account update',
         };
     }

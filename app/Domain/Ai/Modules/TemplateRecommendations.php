@@ -69,7 +69,7 @@ class TemplateRecommendations extends Module
         if (empty($decision['start_date'])) {
             return $program;
         }
-        abort_if(empty($request->input['relationship_id']), 422, 'Choose a client in the request to assign a template.');
+        abort_if(empty($request->input['relationship_id']), 422, 'Choose a trainee in the request to assign a template.');
         $start = Carbon::parse($decision['start_date']);
         abort_if($start->lt(now()->subDay()->startOfDay()), 422, 'The start date is in the past.');
 

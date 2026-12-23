@@ -16,7 +16,10 @@ class OnlinePlan
 {
     public static function deliver(ClientInvoice $invoice, User $by): void
     {
-        $rel = $invoice->relationship;
+        $rel = $invoice->relationship()->first();
+        if ($rel->status !== 'active') {
+            return; // the receipt stands, but nothing is assigned on an ended connection
+        }
         $trainer = $rel->trainer;
 
         if ($id = $invoice->terms['program_id'] ?? null) {

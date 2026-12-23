@@ -9,6 +9,7 @@ use App\Models\CreditLedger;
 use App\Models\Payment;
 use App\Models\PaymentProof;
 use App\Models\PaymentReversal;
+use App\Models\Relationship;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 
@@ -87,8 +88,12 @@ class Refunds
             return [$requested, false];
         }
         $granted = (int) $package->ledger()->where('event', 'grant')->sum('delta');
-        // Proportional to the money returned, rounded up, using integers only.
-        $proportional = intdiv($granted * $amount + $invoice->amount_minor - 1, max(1, $invoice->amount_minor));
+        // Proportional to all money returned so far, rounded up, less what earlier refunds already removed.
+        // Rounding each refund on its own would take more credits the smaller the refunds were.
+        $earlier = PaymentReversal::where('invoice_id', $invoice->id);
+        $returned = (int) (clone $earlier)->sum('amount_minor') + $amount;
+        $target = intdiv($granted * $returned + $invoice->amount_minor - 1, max(1, $invoice->amount_minor));
+        $proportional = max(0, $target - (int) $earlier->sum('credits_removed'));
 
         return [min($balance, $proportional), false];
     }
@@ -109,6 +114,14 @@ class Refunds
         ]);
     }
 
+    /** When a connection ends, invoices with no money or proof on them are closed so nothing stays held. */
+    public static function voidUnpaid(Relationship $rel, string $reason, User $actor): void
+    {
+        ClientInvoice::where('relationship_id', $rel->id)->where('status', 'issued')->where('paid_minor', 0)
+            ->whereNotIn('id', PaymentProof::where('status', 'submitted')->select('invoice_id'))
+            ->lockForUpdate()->get()->each(fn ($invoice) => self::void($invoice, $reason, $actor));
+    }
+
     public static function void(ClientInvoice $invoice, string $reason, User $actor): ClientInvoice
     {
         return DB::transaction(function () use ($invoice, $reason, $actor) {
@@ -123,7 +136,9 @@ class Refunds
             PaymentProof::where('invoice_id', $invoice->id)->where('status', 'submitted')
                 ->update(['status' => 'rejected', 'review_note' => 'Invoice voided: '.mb_substr($reason, 0, 200)]);
             Access::audit($actor, 'invoice.voided', $invoice, ['reason' => $reason]);
-            Access::notify($invoice->relationship->client->user_id, "Invoice {$invoice->number} was voided", '/client/packages');
+            if ($actor->id !== $invoice->relationship->client->user_id) {
+                Access::notify($invoice->relationship->client->user_id, "Invoice {$invoice->number} was voided", '/client/packages');
+            }
 
             return $invoice;
         });

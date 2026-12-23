@@ -26,7 +26,7 @@ class Discounts
         // Whoever referred them saves once for every friend who has paid.
         if ($percent) {
             $earned = Relationship::where('referred_by', $rel->id)
-                ->whereIn('id', ClientInvoice::where('status', 'paid')->select('relationship_id'))->count();
+                ->whereIn('id', ClientInvoice::whereIn('status', ['paid', 'part_refunded'])->select('relationship_id'))->count();
             if ($earned > $mine()->where('terms->discount_source', 'referral_reward')->count() && $percent > $best['percent']) {
                 $best = ['percent' => $percent, 'discount_source' => 'referral_reward'];
             }
@@ -34,10 +34,15 @@ class Discounts
 
         if ($code !== null && $code !== '') {
             $promo = PromoCode::where('trainer_id', $rel->trainer_id)->where('code', Str::upper(trim($code)))->lockForUpdate()->first();
-            abort_unless($promo && $promo->is_active && (! $promo->expires_on || $promo->expires_on->endOfDay()->isFuture())
-                && (! $promo->package_id || $promo->package_id === $package->id), 422, 'That promo code is not valid for this package.');
-            abort_if($mine()->where('terms->promo_id', $promo->id)->exists(), 422, 'You have already used that promo code.');
-            abort_if($promo->max_uses && self::uses($promo, $ignoreInvoice) >= $promo->max_uses, 422, 'That promo code has been fully used.');
+            // A code already on the invoice being repriced stays, even if it has since expired or been switched off.
+            $kept = $promo && $ignoreInvoice && (ClientInvoice::find($ignoreInvoice)?->terms['promo_id'] ?? null) === $promo->id;
+            if (! $kept) {
+                // The expiry date means the end of that day where the trainer is.
+                abort_unless($promo && $promo->is_active && (! $promo->expires_on || $promo->expires_on->toDateString() >= now($rel->trainer->timezone ?: config('app.timezone'))->toDateString())
+                    && (! $promo->package_id || $promo->package_id === $package->id), 422, 'That promo code is not valid for this package.');
+                abort_if($mine()->where('terms->promo_id', $promo->id)->exists(), 422, 'You have already used that promo code.');
+                abort_if($promo->max_uses && self::uses($promo, $ignoreInvoice) >= $promo->max_uses, 422, 'That promo code has been fully used.');
+            }
             if ($promo->percent >= $best['percent']) {
                 $best = ['percent' => $promo->percent, 'discount_source' => 'promo', 'promo_id' => $promo->id, 'promo_code' => $promo->code];
             }

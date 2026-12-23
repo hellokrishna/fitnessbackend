@@ -11,7 +11,7 @@ use RuntimeException;
 class AiFailure extends RuntimeException
 {
     private const MESSAGES = [
-        'client_ai_consent_missing' => 'This client has not allowed AI processing of their data.',
+        'client_ai_consent_missing' => 'This trainee has not allowed AI processing of their data.',
         'consent_missing' => 'Allow AI processing before using this.',
         'connection_inactive' => 'This trainer connection is not active.',
         'record_unavailable' => 'A record needed for this request is no longer available.',

@@ -170,30 +170,30 @@ class Reports
         $noShow = $sessions->where('status', 'no_show')->count();
 
         $summary = array_merge([
-            self::stat('Active clients', $active->count(), 'Connections that are active right now.'),
+            self::stat('Active trainees', $active->count(), 'Connections that are active right now.'),
             self::stat('Workout completion', self::ratio($completed, $eligible), 'Completed ÷ (completed, partial, skipped and missed) workouts scheduled in the range.', 'text'),
             self::stat('Missed workouts', $workouts->where('status', 'missed')->count(), 'Workouts scheduled in the range and marked missed.'),
             self::stat('Attendance', self::ratio($attended, $attended + $noShow), 'Attended ÷ (attended + no-show) sessions starting in the range. Cancelled sessions are excluded.', 'text'),
             self::stat('Pending payment proofs', PaymentProof::where('status', 'submitted')->whereIn('invoice_id', $invoices->keys())->count(), 'Proofs waiting for your check right now.'),
         ], self::moneyStats('Net received', $money->groupBy('currency')->map->sum('amount'), 'Verified receipts minus refunds and reversals recorded in the range. Money goes directly to you.'),
-            self::moneyStats('Outstanding from clients', $open->groupBy('currency')->map(fn ($g) => $g->sum(fn ($i) => $i->amount_minor - $i->paid_minor)), 'Unpaid balance of open invoices right now.'));
+            self::moneyStats('Outstanding from trainees', $open->groupBy('currency')->map(fn ($g) => $g->sum(fn ($i) => $i->amount_minor - $i->paid_minor)), 'Unpaid balance of open invoices right now.'));
 
         $sections = [
-            self::section('clients', 'Client status', 'Active clients. Workouts by scheduled date and sessions by start time within the range; meal days only where the client shares food; credits and expiry are current.', [
-                ['client', 'Client'], ['connected', 'Connected', 'datetime'], ['assigned', 'Assigned', 'int'], ['completed', 'Completed', 'int'], ['partial', 'Partial', 'int'],
+            self::section('clients', 'Trainee status', 'Active trainees. Workouts by scheduled date and sessions by start time within the range; meal days only where the trainee shares food; credits and expiry are current.', [
+                ['client', 'Trainee'], ['connected', 'Connected', 'datetime'], ['assigned', 'Assigned', 'int'], ['completed', 'Completed', 'int'], ['partial', 'Partial', 'int'],
                 ['missed', 'Missed', 'int'], ['attended', 'Attended', 'int'], ['no_show', 'No-show', 'int'], ['meal_days', 'Days with food logged'],
                 ['credits', 'Credits', 'int'], ['next_expiry', 'Next expiry', 'datetime'],
             ], $clients),
             self::section('upcoming', 'Upcoming appointments', 'Requested and confirmed sessions from now on (not limited by the date range).', [
-                ['starts_at', 'Starts', 'datetime'], ['client', 'Client'], ['mode', 'Mode'], ['status', 'Status'],
+                ['starts_at', 'Starts', 'datetime'], ['client', 'Trainee'], ['mode', 'Mode'], ['status', 'Status'],
             ], Appointment::where('trainer_id', $t->id)->whereIn('relationship_id', $activeIds)->whereIn('status', ['requested', 'confirmed'])
                 ->where('starts_at', '>=', now())->orderBy('starts_at')->limit(100)->get()
                 ->map(fn ($a) => ['starts_at' => Carbon::parse($a->starts_at)->toIso8601String(), 'client' => $relName[$a->relationship_id], 'mode' => str_replace('_', ' ', $a->mode), 'status' => $a->status])),
             self::section('payments', 'Receipts, refunds and reversals', 'Recorded in the range. Refunds and reversals are negative.', [
-                ['date', 'Recorded', 'datetime'], ['number', 'Number'], ['kind', 'Type'], ['client', 'Client'], ['amount', 'Amount', 'money'],
+                ['date', 'Recorded', 'datetime'], ['number', 'Number'], ['kind', 'Type'], ['client', 'Trainee'], ['amount', 'Amount', 'money'],
             ], $money),
-            self::section('outstanding', 'Outstanding client invoices', 'Open invoices with a balance, as of now. Age is days since the invoice was issued.', [
-                ['number', 'Invoice'], ['client', 'Client'], ['total', 'Total', 'money'], ['paid', 'Received', 'money'], ['due', 'Outstanding', 'money'], ['age', 'Age (days)', 'int'],
+            self::section('outstanding', 'Outstanding trainee invoices', 'Open invoices with a balance, as of now. Age is days since the invoice was issued.', [
+                ['number', 'Invoice'], ['client', 'Trainee'], ['total', 'Total', 'money'], ['paid', 'Received', 'money'], ['due', 'Outstanding', 'money'], ['age', 'Age (days)', 'int'],
             ], $open->sortBy('created_at')->map(fn ($i) => [
                 'number' => $i->number, 'client' => $relName[$i->relationship_id], 'total' => (int) $i->amount_minor, 'paid' => (int) $i->paid_minor,
                 'due' => $i->amount_minor - $i->paid_minor, 'age' => (int) $i->created_at->diffInDays(now()), 'currency' => $i->currency,
@@ -210,8 +210,8 @@ class Reports
                 'date' => $i->created_at->toIso8601String(), 'number' => $i->number, 'amount' => (int) $i->amount_minor, 'currency' => $i->currency,
                 'status' => $i->status, 'paid_at' => $i->paid_at?->toIso8601String(),
             ])),
-            self::section('packages', 'Packages and credits', 'Current packages of active clients. Credits are the sum of the credit ledger.', [
-                ['client', 'Client'], ['package', 'Package'], ['credits', 'Credits left', 'int'], ['starts_at', 'Started', 'datetime'], ['expires_at', 'Expires', 'datetime'], ['state', 'State'],
+            self::section('packages', 'Packages and credits', 'Current packages of active trainees. Credits are the sum of the credit ledger.', [
+                ['client', 'Trainee'], ['package', 'Package'], ['credits', 'Credits left', 'int'], ['starts_at', 'Started', 'datetime'], ['expires_at', 'Expires', 'datetime'], ['state', 'State'],
             ], $packages->map(fn ($p) => [
                 'client' => $relName[$p->relationship_id], 'package' => $p->name, 'credits' => (int) $p->ledger->sum('delta'),
                 'starts_at' => $p->starts_at->toIso8601String(), 'expires_at' => $p->expires_at->toIso8601String(),
@@ -222,11 +222,11 @@ class Reports
         $locked = [];
         if ($advanced) {
             $sections[] = self::section('exercises', 'Exercise results', self::EXERCISE_DEFINITION, [
-                ['client', 'Client'], ['exercise', 'Exercise'], ['sessions', 'Sessions', 'int'], ['sets', 'Sets', 'int'], ['reps', 'Reps', 'int'], ['top_load', 'Top load', 'int'], ['unit', 'Unit'],
+                ['client', 'Trainee'], ['exercise', 'Exercise'], ['sessions', 'Sessions', 'int'], ['sets', 'Sets', 'int'], ['reps', 'Reps', 'int'], ['top_load', 'Top load', 'int'], ['unit', 'Unit'],
             ], $this->exerciseRows($workouts, $clientName));
             $sharing = $active->where('share_progress', true)->pluck('client_id');
-            $sections[] = self::section('progress', 'Measurement changes', 'First and latest value in the range per metric and unit, only for clients who share progress. Units are never converted.', [
-                ['client', 'Client'], ['metric', 'Metric'], ['unit', 'Unit'], ['first_on', 'First on', 'date'], ['first', 'First', 'int'], ['last_on', 'Latest on', 'date'], ['last', 'Latest', 'int'], ['change', 'Change', 'int'],
+            $sections[] = self::section('progress', 'Measurement changes', 'First and latest value in the range per metric and unit, only for trainees who share progress. Units are never converted.', [
+                ['client', 'Trainee'], ['metric', 'Metric'], ['unit', 'Unit'], ['first_on', 'First on', 'date'], ['first', 'First', 'int'], ['last_on', 'Latest on', 'date'], ['last', 'Latest', 'int'], ['change', 'Change', 'int'],
             ], $this->dates(Measurement::whereIn('client_id', $sharing), 'measured_on')->orderBy('measured_on')->orderBy('id')->get()
                 ->groupBy(fn ($m) => "{$m->client_id}|{$m->metric}|{$m->unit}")->map(function ($g) use ($clientName) {
                     [$a, $b] = [$g->first(), $g->last()];
@@ -242,7 +242,7 @@ class Reports
             $locked[] = ['title' => 'Exercise results and measurement changes', 'reason' => 'Advanced reports are not included for your account.'];
         }
 
-        return $this->wrap('Your coaching workspace. Coaching data covers active clients only; money records include past clients.', $summary, $sections, $locked);
+        return $this->wrap('Your coaching workspace. Coaching data covers active trainees only; money records include past trainees.', $summary, $sections, $locked);
     }
 
     public function client(ClientProfile $c): array
@@ -341,9 +341,9 @@ class Reports
 
         $summary = array_merge([
             self::stat('New trainers', (int) ($signups['trainer'] ?? 0), 'Trainer accounts created in the range.'),
-            self::stat('New clients', (int) ($signups['client'] ?? 0), 'Client accounts created in the range.'),
+            self::stat('New trainees', (int) ($signups['client'] ?? 0), 'Trainee accounts created in the range.'),
             self::stat('Operating trainers', $operational, 'Approved trainers with a live or grace-period plan right now.'),
-            self::stat('Connected clients', Relationship::where('status', 'active')->distinct()->count('client_id'), 'Distinct clients with an active trainer right now.'),
+            self::stat('Connected trainees', Relationship::where('status', 'active')->distinct()->count('client_id'), 'Distinct trainees with an active trainer right now.'),
             self::stat('Notifications created', $this->inRange(Notice::query())->count(), 'In-app notifications created in the range.'),
         ], self::moneyStats('Plan revenue', $paid->groupBy('currency')->map->sum('amount_minor'), 'Nexis invoices confirmed as paid in the range, including onboarding fees.'),
             self::moneyStats('Commission accrued', $entries->groupBy('currency')->map->sum('amount_minor'), 'Accruals minus refund adjustments recorded in the range.'),

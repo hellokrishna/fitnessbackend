@@ -62,7 +62,7 @@ class SmartClientAlerts extends Module
         // Only clients who allowed AI processing are sent; everyone stays on the rules list.
         $rows = array_values(array_filter(self::signals($request->trainer_id), fn ($r) => AiConsent::has($r['client_id'], 'coaching_data')));
         if (! $rows) {
-            throw new AiFailure('nothing_to_analyse', 'denied', 'No client who allowed AI processing currently needs a follow-up. See the rules list.');
+            throw new AiFailure('nothing_to_analyse', 'denied', 'No trainee who allowed AI processing currently needs a follow-up. See the rules list.');
         }
 
         return ['data' => ['clients' => array_map(fn ($r) => ['client_ref' => $r['ref'], 'signals' => $r['signals']], $rows)],
@@ -71,7 +71,7 @@ class SmartClientAlerts extends Module
 
     public function instructions(): string
     {
-        return 'Suggest a short, supportive follow-up for the trainer for each client, based only on the signals. No medical predictions. Return JSON: '
+        return 'Suggest a short, supportive follow-up for the trainer for each trainee, based only on the signals. No medical predictions. Return JSON: '
             .'{"alerts": [{"client_ref": string, "signals": [signal key], "suggestion": string, "priority": "low"|"medium"|"high"}]}.';
     }
 
@@ -82,7 +82,7 @@ class SmartClientAlerts extends Module
             'alerts.*.signals.*' => 'string', 'alerts.*.suggestion' => 'required|string|max:400', 'alerts.*.priority' => 'required|in:low,medium,high',
         ]);
         foreach ($data['alerts'] as $alert) {
-            $row = $context['rows'][$alert['client_ref']] ?? throw AiFailure::invalid('Invalid draft: it refers to an unknown client. Remove that entry.');
+            $row = $context['rows'][$alert['client_ref']] ?? throw AiFailure::invalid('Invalid draft: it refers to an unknown trainee. Remove that entry.');
             if ($draft && array_diff($alert['signals'], array_keys($row['signals']))) {
                 throw AiFailure::invalid('Invalid draft: it cites a signal that is not recorded.');
             }

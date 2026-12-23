@@ -22,6 +22,10 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password as PasswordRule;
 use Illuminate\Validation\ValidationException;
+use Laravel\Passkeys\Actions\GenerateRegistrationOptions;
+use Laravel\Passkeys\Actions\StorePasskey;
+use Laravel\Passkeys\Http\Requests\PasskeyRegistrationRequest;
+use Laravel\Passkeys\Support\WebAuthn;
 
 /** The signed-in user's own account. Nothing here accepts a user ID from the request. */
 class AccountController extends Controller
@@ -38,6 +42,8 @@ class AccountController extends Controller
             'phone_verified' => $user->phone && $security->verified_phone === $user->phone,
             'password_set' => $security->password_set,
             'google_linked' => (bool) $security->google_sub,
+            'passkeys' => $user->role === 'super_admin' ? null
+                : $user->passkeys()->latest()->get()->map->only(['id', 'name', 'created_at', 'last_used_at']),
             'mfa' => [
                 'available' => in_array($user->role, ['trainer', 'super_admin']),
                 'enabled' => (bool) $security->totp_confirmed_at,
@@ -132,6 +138,40 @@ class AccountController extends Controller
         Access::notify($user->id, 'Your password was changed', null, essential: true);
 
         return ['message' => 'Password changed. Other devices have been signed out.'];
+    }
+
+    // ---- passkeys (fingerprint, face or device PIN) ----
+
+    /** Adding a way to sign in needs the password, so an unattended session cannot add one. */
+    public function passkeyOptions(Request $request, GenerateRegistrationOptions $generate)
+    {
+        $this->confirmPassword($request);
+        abort_if($request->user()->passkeys()->count() >= 10, 422, 'Remove a passkey before adding another.');
+        $options = $generate($request->user());
+        $request->session()->put('passkey.registration_options', WebAuthn::toJson($options));
+
+        return ['options' => WebAuthn::toBrowserArray($options)];
+    }
+
+    /** Only works with the options issued above, which the session hands out once. */
+    public function savePasskey(PasskeyRegistrationRequest $request, StorePasskey $store)
+    {
+        $user = $request->user();
+        $passkey = $store($user, $request->string('name')->toString(), $request->credential(), $request->registrationOptions());
+        Access::audit($user, 'account.passkey_added');
+        Access::notify($user->id, 'Biometric sign-in was added to your account', null, essential: true);
+
+        return response()->json($passkey->only(['id', 'name']), 201);
+    }
+
+    public function deletePasskey(Request $request, string $id)
+    {
+        $user = $request->user();
+        $user->passkeys()->findOrFail($id)->delete();
+        Access::audit($user, 'account.passkey_removed');
+        Access::notify($user->id, 'Biometric sign-in was removed from your account', null, essential: true);
+
+        return response()->noContent();
     }
 
     // ---- authenticator app (TOTP) ----

@@ -38,6 +38,7 @@ class AdminController extends Controller
 
     public function trainers(Request $request)
     {
+        $request->validate(['q' => 'nullable|string|max:100']);
         $q = $request->string('q')->toString();
 
         return TrainerProfile::with('user:id,name,email,phone,status,photo_path')
@@ -166,8 +167,13 @@ class AdminController extends Controller
         if ($data['decision'] === 'confirm') {
             Billing::settlePlatformInvoice($invoice, $request->user());
         } else {
-            abort_unless($invoice->status === 'submitted', 409);
-            $invoice->update(['status' => 'issued', 'review_note' => $data['note']]);
+            $invoice = DB::transaction(function () use ($invoice, $data) {
+                $invoice = PlatformInvoice::lockForUpdate()->findOrFail($invoice->id);
+                abort_unless($invoice->status === 'submitted', 409, 'No payment proof is awaiting review.');
+                $invoice->update(['status' => 'issued', 'review_note' => $data['note']]);
+
+                return $invoice;
+            });
             Access::audit($request->user(), 'platform_invoice.rejected', $invoice, $data);
             Access::notify($invoice->trainer->user_id, 'Your Nexis payment proof needs correction', '/trainer/billing');
         }

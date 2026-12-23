@@ -140,8 +140,7 @@ class CallController extends Controller
             $this->finish($call, 'ended');
         } elseif ($call->status === 'ringing') {
             $caller = $call->caller_id === $request->user()->id;
-            $this->finish($call, $caller ? 'cancelled' : 'declined');
-            if ($caller) {
+            if ($this->finish($call, $caller ? 'cancelled' : 'declined') && $caller) {
                 $this->missed($call);
             }
         }
@@ -160,8 +159,10 @@ class CallController extends Controller
     private function expire(CallSession $call): void
     {
         if ($call->status === 'ringing' && $call->created_at->lt(now()->subSeconds(self::RING_SECONDS))) {
-            $this->finish($call, 'missed');
-            $this->missed($call);
+            // Both sides poll, so only the request that closed the call sends the notice.
+            if ($this->finish($call, 'missed')) {
+                $this->missed($call);
+            }
         } elseif ($call->status === 'active') {
             $cutoff = now()->subSeconds(self::SILENT_SECONDS);
             if ($call->caller_seen_at?->lt($cutoff) || $call->callee_seen_at?->lt($cutoff)) {
@@ -171,11 +172,13 @@ class CallController extends Controller
     }
 
     /** Closes an open call once; later requests leave the first outcome in place. */
-    private function finish(CallSession $call, string $status): void
+    private function finish(CallSession $call, string $status): bool
     {
-        CallSession::whereKey($call->id)->whereIn('status', ['ringing', 'active'])
+        $closed = CallSession::whereKey($call->id)->whereIn('status', ['ringing', 'active'])
             ->update(['status' => $status, 'ended_at' => now(), 'offer' => null, 'answer' => null]);
         $call->refresh();
+
+        return $closed > 0;
     }
 
     private function missed(CallSession $call): void

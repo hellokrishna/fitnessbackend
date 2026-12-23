@@ -21,8 +21,9 @@ abstract class ProgramDraft extends Module
 
     public function validate(array $output, array $context, AiRequest $request, bool $draft): array
     {
-        foreach ($output['days'] ?? [] as $d => $day) {
-            foreach (is_array($day) ? ($day['exercises'] ?? []) : [] as $i => $e) {
+        // Edited drafts come from the request, so the shape is not trusted until check() has run.
+        foreach (is_array($output['days'] ?? null) ? $output['days'] : [] as $d => $day) {
+            foreach (is_array($day['exercises'] ?? null) ? $day['exercises'] : [] as $i => $e) {
                 if (is_int($e['reps'] ?? null)) {
                     $output['days'][$d]['exercises'][$i]['reps'] = (string) $e['reps'];
                 }

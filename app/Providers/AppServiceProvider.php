@@ -5,6 +5,7 @@ namespace App\Providers;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Http\Middleware\TrustProxies;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
@@ -13,7 +14,11 @@ use Illuminate\Support\ServiceProvider;
 
 class AppServiceProvider extends ServiceProvider
 {
-    public function register(): void {}
+    public function register(): void
+    {
+        // The app exposes its own passkey endpoints, with its own sign-in and re-authentication rules.
+        \Laravel\Passkeys\Passkeys::ignoreRoutes();
+    }
 
     public function boot(): void
     {
@@ -26,6 +31,22 @@ class AppServiceProvider extends ServiceProvider
         VerifyEmail::createUrlUsing(fn ($user) => config('nexis.frontend_url').URL::temporarySignedRoute(
             'verification.verify', now()->addHours(24), ['id' => $user->id, 'hash' => sha1($user->getEmailForVerification())], absolute: false,
         ));
-        ResetPassword::createUrlUsing(fn ($user, string $token) => config('nexis.frontend_url')."/recover?token=$token&email=".urlencode($user->email));
+        VerifyEmail::toMailUsing(fn ($user, string $url) => (new MailMessage)
+            ->subject('Verify your Nexis email address')
+            ->greeting("Hello {$user->name},")
+            ->line($user->role === 'trainer'
+                ? 'Verify your email address so you can submit your trainer profile for review.'
+                : 'Verify your email address so you can connect with your trainer.')
+            ->action('Verify email address', $url)
+            ->line('This link works for 24 hours. If you did not create a Nexis account, you can ignore this email.'));
+        $resetUrl = fn ($user, string $token) => config('nexis.frontend_url')."/recover?token=$token&email=".urlencode($user->email);
+        ResetPassword::createUrlUsing($resetUrl);
+        ResetPassword::toMailUsing(fn ($user, string $token) => (new MailMessage)
+            ->subject('Reset your Nexis password')
+            ->greeting("Hello {$user->name},")
+            ->line('We received a request to reset the password for your '.($user->role === 'trainer' ? 'trainer' : 'trainee').' account.')
+            ->action('Choose a new password', $resetUrl($user, $token))
+            ->line('This link works once and expires in '.config('auth.passwords.users.expire').' minutes.')
+            ->line('If you did not ask for this, ignore this email. Your password stays the same.'));
     }
 }

@@ -20,6 +20,22 @@ Artisan::command('nexis:admin {email} {name=Administrator}', function (string $e
     $this->info('Super Admin created. Sign-in will email a one-time code.');
 })->purpose('Create a Super Admin account');
 
+Artisan::command('nexis:mail-test {email}', function (string $email) {
+    if (! \App\Domain\Account\Notifier::mailConfigured()) {
+        $this->error('MAIL_MAILER is "'.config('mail.default').'", so nothing is delivered. Set the MAIL_* values in .env first.');
+
+        return 1;
+    }
+    try {
+        \Illuminate\Support\Facades\Mail::raw('Your Nexis email settings work.', fn ($m) => $m->to($email)->subject('Nexis mail test'));
+    } catch (\Throwable $e) {
+        $this->error('Sending failed: '.$e->getMessage());
+
+        return 1;
+    }
+    $this->info("Test email handed to the mail server for $email.");
+})->purpose('Send a test email with the current mail settings');
+
 Artisan::command('nexis:mark-missed', fn () => $this->info(Coaching::markMissed().' workouts marked missed'))->purpose('Mark overdue calendar workouts as missed');
 
 Schedule::command('nexis:mark-missed')->hourly()->withoutOverlapping();
