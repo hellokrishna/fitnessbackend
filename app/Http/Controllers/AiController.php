@@ -175,13 +175,13 @@ class AiController extends Controller
         $rel = Relationship::where('client_id', $client->id)->where('status', 'active')->first();
         abort_unless($rel, 403, 'This feature is not available.');
         $result = $this->ai->submit($request->user(), TrainerProfile::findOrFail($rel->trainer_id), 'ai.food_recognition', [], $data['idempotency_key'],
-            $client->id, $this->sanitisedJpeg($request->file('photo')->getRealPath()));
+            $client->id, self::sanitisedJpeg($request->file('photo')->getRealPath()));
 
         return response()->json($this->ai->present($result), 201);
     }
 
     /** Re-encodes the upload: only pixels are kept (no EXIF location or device data) and the size is bounded. */
-    private function sanitisedJpeg(string $path): string
+    public static function sanitisedJpeg(string $path): string
     {
         [$width, $height] = @getimagesize($path) ?: [0, 0];
         abort_unless($width > 0 && $height > 0 && $width * $height <= 40_000_000, 422, 'That photo could not be read or is too large.');

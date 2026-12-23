@@ -367,7 +367,7 @@ class ClientController extends Controller
         return [
             'missing' => $this->missingDetails($client),
             'goals' => Goal::where('client_id', $client->id)->latest()->get(),
-            'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->limit(200)->get(),
+            'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->orderByDesc('id')->limit(200)->get(),
             'workouts_completed' => Workout::where('client_id', $client->id)->where('status', 'completed')->count(),
             'workouts_eligible' => Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial', 'skipped', 'missed'])->count(),
         ];
