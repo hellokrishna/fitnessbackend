@@ -51,6 +51,7 @@ class Billing
             if ($invoice->status === 'paid') {
                 $package = ClientPackage::create([
                     'relationship_id' => $invoice->relationship_id, 'invoice_id' => $invoice->id, 'name' => $invoice->terms['name'],
+                    'ai_food' => $invoice->terms['ai_food'] ?? false,
                     'starts_at' => now(), 'expires_at' => now()->addDays($invoice->terms['validity_days']),
                 ]);
                 if ($invoice->terms['session_count'] > 0) {
@@ -59,6 +60,14 @@ class Billing
                         'delta' => $invoice->terms['session_count'], 'source_key' => "grant:{$invoice->id}",
                     ]);
                 }
+                Points::packagePaid($invoice);
+                DB::afterCommit(function () use ($invoice, $verifier) {
+                    try {
+                        OnlinePlan::deliver($invoice, $verifier);
+                    } catch (\Throwable $e) {
+                        report($e); // the verified payment stands; the trainer can assign the plan by hand
+                    }
+                });
             }
             Access::audit($verifier, 'payment.verified', $payment, ['amount_minor' => $amountMinor]);
 
@@ -108,6 +117,7 @@ class Billing
                 'ends_at' => $sub->terms['billing_interval'] === 'yearly' ? $start->copy()->addYearNoOverflow() : $start->copy()->addMonthNoOverflow(),
             ]);
             $invoice->trainer->update(['commercial_state' => 'active']);
+            Points::trainerPaid($invoice->trainer);
             Access::audit($admin, 'platform_invoice.settled', $invoice);
             Access::notify($invoice->trainer->user_id, 'Your Nexis payment was confirmed', '/trainer/billing');
         });

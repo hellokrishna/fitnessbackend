@@ -27,7 +27,7 @@ class TrainingController extends Controller
     {
         $request->validate([
             'days' => 'required|array', 'days.*.day_offset' => 'required|integer',
-            'days.*.exercises' => 'required|array', 'days.*.exercises.*.phase' => 'nullable|in:warmup,main,cooldown',
+            'days.*.exercises' => 'present|array', 'days.*.exercises.*.phase' => 'nullable|in:warmup,main,cooldown',
         ]);
         // Same day order as the program save: by day number.
         $phases = collect($request->input('days'))->sortBy('day_offset')->values()

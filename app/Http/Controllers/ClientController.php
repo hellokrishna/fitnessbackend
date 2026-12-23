@@ -4,7 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Coaching;
+use App\Domain\Discounts;
 use App\Domain\Entitlements\FeatureEvaluator;
+use App\Domain\Points;
 use App\Models\Appointment;
 use App\Models\Checkin;
 use App\Models\ClientInvoice;
@@ -31,11 +33,26 @@ class ClientController extends Controller
 
     private function usableInvite(string $token, bool $lock = false): Invitation
     {
-        $invite = Invitation::where('token_hash', hash('sha256', $token))->when($lock, fn ($q) => $q->lockForUpdate())->first();
+        $invite = Invitation::where('token_hash', hash('sha256', $token))->when($lock, fn ($q) => $q->lockForUpdate())->first()
+            ?? $this->personalInvite(strtoupper($token));
         abort_unless($invite && ! $invite->revoked_at && $invite->expires_at->isFuture() && ($invite->reusable || $invite->uses === 0),
             404, 'This invitation is invalid, expired or already used.');
 
         return $invite;
+    }
+
+    /** Never saved: it only carries who is inviting. */
+    private function personalInvite(string $code): ?Invitation
+    {
+        $referrer = null;
+        if (! $trainer = TrainerProfile::where('join_code', $code)->first()) {
+            $referrer = Relationship::where('referral_code', $code)->where('status', 'active')->first();
+        }
+        $trainerId = $trainer?->id ?? $referrer?->trainer_id;
+
+        return $trainerId ? (new Invitation)->forceFill([
+            'trainer_id' => $trainerId, 'reusable' => true, 'uses' => 0, 'expires_at' => now()->addDay(), 'referred_by' => $referrer?->id,
+        ]) : null;
     }
 
     public function previewInvite(string $token)
@@ -43,7 +60,7 @@ class ClientController extends Controller
         $trainer = TrainerProfile::findOrFail($this->usableInvite($token)->trainer_id);
         abort_unless(Access::operational($trainer), 404, 'This trainer is not accepting clients.');
 
-        return $trainer->only(['display_name', 'bio', 'specialties', 'experience']);
+        return $trainer->only(['display_name', 'bio', 'specialties', 'experience']) + ['packages' => GrowthController::packagesOf($trainer)];
     }
 
     public function acceptInvite(Request $request, string $token)
@@ -63,9 +80,15 @@ class ClientController extends Controller
             if ($rel->status === 'active') {
                 return $rel;
             }
+            // Only someone new to this trainer counts as a referral.
+            if (! $rel->exists && $invite->referred_by) {
+                $rel->referred_by = $invite->referred_by;
+            }
             $rel->fill($consent + ['status' => 'requested'])->save();
             ConnectionRules::activate($rel);
-            $invite->increment('uses');
+            if ($invite->exists) {
+                $invite->increment('uses');
+            }
             Access::audit($request->user(), 'connection.accept_invite', $rel, $consent);
             Access::notify($trainer->user_id, "{$request->user()->name} joined your client list", "/trainer/clients/{$rel->id}");
 
@@ -93,7 +116,15 @@ class ClientController extends Controller
     {
         $client = Access::client($request->user());
 
-        return Relationship::with('trainer:id,display_name,specialties')->where('client_id', $client->id)->latest()->get();
+        return Relationship::with(['trainer:id,user_id,display_name,specialties,experience,bio', 'trainer.user'])->where('client_id', $client->id)->latest()->get()
+            ->map(function ($rel) {
+                $data = $rel->toArray();
+                // Photos are visible only while connected or waiting for an answer.
+                $data['trainer'] = $rel->trainer->only(['id', 'display_name', 'specialties', 'experience', 'bio'])
+                    + ['photo_url' => in_array($rel->status, ['active', 'requested']) ? $rel->trainer->user->photoUrl() : null];
+
+                return $data;
+            });
     }
 
     public function updateConsent(Request $request, string $id)
@@ -148,6 +179,8 @@ class ClientController extends Controller
             'has_program' => $workouts->isNotEmpty(),
             'appointment' => Appointment::whereIn('relationship_id', $relIds)->whereIn('status', ['requested', 'confirmed'])
                 ->where('ends_at', '>=', now())->orderBy('starts_at')->first(),
+            'meal_plan' => \App\Models\Assignment::whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))
+                ->where('status', 'active')->latest()->get()->flatMap(fn ($a) => collect($a->meals)->where('date', $today)->flatMap(fn ($m) => $m['items']))->values(),
             'meals_today' => Meal::where('client_id', $client->id)->whereDate('eaten_on', $today)->oldest()->get(),
             'needs_setup' => ! Measurement::where('client_id', $client->id)->exists() && ! Goal::where('client_id', $client->id)->exists(),
             'notes' => TrainerNote::whereIn('relationship_id', $relIds)->where('shared', true)->latest()->limit(3)->get(),
@@ -208,7 +241,7 @@ class ClientController extends Controller
         // The device's clock is kept for sets logged offline, but never a time in the future.
         $data['performed_at'] = min(now(), isset($data['performed_at']) ? \Illuminate\Support\Carbon::parse($data['performed_at'])->setTimezone(config('app.timezone')) : now());
 
-        return DB::transaction(function () use ($workout, $exercise, $set, $data, $expected) {
+        $saved = DB::transaction(function () use ($workout, $exercise, $set, $data, $expected) {
             $key = ['workout_id' => $workout->id, 'exercise_index' => $exercise, 'set_index' => $set];
             $log = SetLog::where($key)->lockForUpdate()->first();
             if ($log && $log->client_request_id === $data['client_request_id']) {
@@ -224,6 +257,16 @@ class ClientController extends Controller
 
             return $log;
         });
+
+        // The trainer hears about the first skipped set straight away, once per workout.
+        if ($data['status'] === 'skipped') {
+            $rel = Relationship::find($workout->relationship_id);
+            \App\Domain\Lifecycle::once("workout:{$workout->id}:set-skipped", $rel->trainer->user_id,
+                \Illuminate\Support\Str::limit("{$request->user()->name} skipped a set in: {$workout->title}", 250),
+                "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
+        }
+
+        return $saved;
     }
 
     public function finishWorkout(Request $request, string $id)
@@ -241,9 +284,12 @@ class ClientController extends Controller
         abort_if($data['action'] === 'complete' && $done === 0, 422, 'Log at least one set before finishing.');
         $status = $data['action'] === 'skip' ? 'skipped' : ($done >= $planned ? 'completed' : 'partial');
         $workout->update(['status' => $status, 'client_note' => $data['note'] ?? null, 'completed_at' => $status === 'skipped' ? null : now()]);
-        Access::notify($rel->trainer->user_id, "{$request->user()->name}: {$workout->title} $status", "/trainer/clients/{$rel->id}");
+        $did = ['skipped' => 'skipped a workout', 'partial' => 'skipped part of a workout', 'completed' => 'completed a workout'][$status];
+        Access::notify($rel->trainer->user_id, \Illuminate\Support\Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
+            "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
+        $earned = $status === 'completed' ? Points::workoutDone($rel, $workout->id) : 0;
 
-        return $workout;
+        return $workout->toArray() + ['points_earned' => $earned];
     }
 
     // ---- food, goals, measurements, check-ins ----
@@ -274,9 +320,15 @@ class ClientController extends Controller
         $data = $request->validate([
             'eaten_on' => 'required|date|before_or_equal:tomorrow', 'meal_type' => 'required|in:breakfast,lunch,dinner,snack,other',
             'notes' => 'nullable|string|max:500', 'items' => 'required|array|min:1|max:30',
-            'items.*.food_id' => 'required|string', 'items.*.servings' => 'required|numeric|between:0.1,50',
+            // An item is either a food from the list, or a quick entry of a name and its calories.
+            'items.*.food_id' => 'nullable|string', 'items.*.servings' => 'required_with:items.*.food_id|numeric|between:0.1,50',
+            'items.*.name' => 'required_without:items.*.food_id|string|max:120', 'items.*.kcal' => 'required_without:items.*.food_id|numeric|between:0,5000',
         ]);
         $data['items'] = array_map(function ($item) use ($request) {
+            if (empty($item['food_id'])) {
+                return ['food_id' => null, 'name' => $item['name'], 'serving_label' => 'portion', 'servings' => 1.0, 'kcal' => (float) $item['kcal'],
+                    'protein_g' => null, 'carbs_g' => null, 'fat_g' => null, 'source' => 'Entered by client'];
+            }
             $food = Food::where(fn ($w) => $w->whereNull('owner_user_id')->orWhere('owner_user_id', $request->user()->id))->findOrFail($item['food_id']);
             $scale = fn ($v) => $v === null ? null : round($v * $item['servings'], 1);
 
@@ -356,9 +408,15 @@ class ClientController extends Controller
         $client = Access::client($request->user());
         $rels = Relationship::where('client_id', $client->id)->get();
         $active = $rels->firstWhere('status', 'active');
+        $balance = $active ? Points::balance($active->id) : 0;
 
         return [
-            'packages' => $active ? Package::where('trainer_id', $active->trainer_id)->where('is_active', true)->get() : [],
+            'points' => $active && ($active->trainer->rewards_on || $balance > 0) ? $active->trainer->only(['rewards_on', 'points_workout', 'points_referral', 'points_purchase']) + [
+                'balance' => $balance, 'value_minor' => config('nexis.points.value_minor'),
+                'max_percent' => config('nexis.points.max_percent'), 'history' => Points::history($active->id),
+            ] : null,
+            'packages' => $active ? Package::where('trainer_id', $active->trainer_id)->where('is_active', true)->orderBy('price_minor')->get()
+                ->map(fn ($p) => $p->toArray() + ['discount_minor' => Discounts::for($active, $p)['discount_minor']]) : [],
             'methods' => $active ? PaymentMethod::where('trainer_id', $active->trainer_id)->where('is_active', true)->get() : [],
             'invoices' => ClientInvoice::with(['proofs', 'payments'])->whereIn('relationship_id', $rels->pluck('id'))->latest()->get(),
             'owned' => ClientPackage::whereIn('relationship_id', $rels->pluck('id'))->latest()->get()
@@ -372,12 +430,43 @@ class ClientController extends Controller
         $rel = Relationship::where('client_id', $client->id)->where('status', 'active')->firstOrFail();
         abort_unless(Access::operational($rel->trainer), 409, 'Your trainer cannot sell new packages right now.');
         $package = Package::where('trainer_id', $rel->trainer_id)->where('is_active', true)->findOrFail($id);
-        $open = ClientInvoice::where('relationship_id', $rel->id)->where('status', 'issued')->where('terms->package_id', $package->id)->first();
+        $data = $request->validate(['promo_code' => 'nullable|string|max:20', 'use_points' => 'boolean']);
+        $code = $data['promo_code'] ?? null;
+        $usePoints = (bool) ($data['use_points'] ?? false);
 
-        return $open ?? ClientInvoice::create([
-            'relationship_id' => $rel->id, 'number' => Access::number('INV'), 'currency' => $package->currency, 'amount_minor' => $package->price_minor,
-            'terms' => ['package_id' => $package->id] + $package->only(['name', 'session_count', 'validity_days', 'price_minor']),
-        ]);
+        return DB::transaction(function () use ($rel, $package, $code, $usePoints) {
+            Relationship::whereKey($rel->id)->lockForUpdate()->first(); // one discount cannot be taken twice
+            $open = ClientInvoice::where('relationship_id', $rel->id)->where('status', 'issued')->where('terms->package_id', $package->id)->first();
+            if ($open && ! $code && (! $usePoints || isset($open->terms['points_used']))) {
+                return $open;
+            }
+            abort_if($open && PaymentProof::where('invoice_id', $open->id)->exists(), 409, 'You already sent a payment for this package, so its price is fixed.');
+            // Repricing keeps the promo code and points the open invoice already had.
+            $usePoints = $usePoints || isset($open?->terms['points_used']);
+            $price = Discounts::for($rel, $package, $code ?? ($open?->terms['promo_code'] ?? null), $open?->id);
+            if ($open) {
+                Points::release($rel->id, $open->id);
+            }
+            // Points come off after the promo or referral discount.
+            $points = $usePoints ? Points::usable(Points::balance($rel->id), $price['amount_minor']) : 0;
+            if ($points) {
+                $off = Points::worth($points);
+                $price['amount_minor'] -= $off;
+                $price['terms'] = ['points_used' => $points, 'points_off_minor' => $off] + $price['terms'];
+            }
+            $values = [
+                'amount_minor' => $price['amount_minor'],
+                'terms' => ['package_id' => $package->id] + $package->only(['name', 'session_count', 'validity_days', 'price_minor', 'ai_food', 'program_id', 'meal_template_id']) + $price['terms'],
+            ];
+            $invoice = $open
+                ? tap($open)->update($values)
+                : ClientInvoice::create($values + ['relationship_id' => $rel->id, 'number' => Access::number('INV'), 'currency' => $package->currency]);
+            if ($points) {
+                Points::hold($rel->id, $invoice->id, $points);
+            }
+
+            return $invoice;
+        });
     }
 
     public function submitProof(Request $request, string $id)

@@ -9,6 +9,7 @@ use App\Models\TrainerProfile;
 use App\Models\TrainerSubscription;
 use App\Models\User;
 use Illuminate\Database\Seeder;
+use Illuminate\Support\Facades\Storage;
 
 /** Local testing only. Refuses to run anywhere else. Prices and nutrient values are sample data. */
 class DemoSeeder extends Seeder
@@ -43,6 +44,35 @@ class DemoSeeder extends Seeder
             'plan_id' => $plan->id, 'state' => 'active', 'starts_at' => now(), 'ends_at' => now()->addMonth(),
             'terms' => $plan->only(['name', 'billing_interval', 'currency', 'price_minor', 'onboarding_fee_minor', 'commission_bps', 'client_limit', 'grace_days']),
         ]);
+
+        // Sample public trainers with generated portraits, so the website carousel has something to show.
+        $photo = function (User $user, int $number) {
+            if (! $user->photo_path) {
+                $path = "avatars/{$user->id}/demo.jpg";
+                Storage::disk('local')->put($path, file_get_contents(__DIR__."/demo-photos/trainer-$number.jpg"));
+                $user->forceFill(['photo_path' => $path])->save();
+            }
+        };
+        $photo($trainerUser, 2);
+        $trainer->update(['listed' => true, 'specialties' => 'Strength, Muscle gain', 'experience' => '6 years coaching',
+            'bio' => 'Sample profile: structured strength programs that fit a busy week.']);
+
+        foreach ([
+            [1, 'Asha Demo', 'asha@demo.local', 'Fat loss, Conditioning', '8 years coaching', 'Sample profile: friendly, habit-first coaching for lasting fat loss.'],
+            [3, 'Maya Demo', 'maya@demo.local', 'Mobility, Posture', '10 years coaching', 'Sample profile: move without stiffness, at your own pace.'],
+            [4, 'Rajan Demo', 'rajan@demo.local', 'Strength, Sports performance', '12 years coaching', 'Sample profile: barbell basics to competition preparation.'],
+        ] as [$number, $name, $email, $specialties, $experience, $bio]) {
+            $user = $make('trainer', $name, $email);
+            $photo($user, $number);
+            $extra = TrainerProfile::updateOrCreate(['user_id' => $user->id], [
+                'display_name' => $name, 'bio' => $bio, 'specialties' => $specialties, 'experience' => $experience,
+                'review_state' => 'approved', 'commercial_state' => 'active', 'listed' => true,
+            ]);
+            TrainerSubscription::firstOrCreate(['trainer_id' => $extra->id], [
+                'plan_id' => $plan->id, 'state' => 'active', 'starts_at' => now(), 'ends_at' => now()->addYear(),
+                'terms' => $plan->only(['name', 'billing_interval', 'currency', 'price_minor', 'onboarding_fee_minor', 'commission_bps', 'client_limit', 'grace_days']),
+            ]);
+        }
 
         foreach ([['Cooked rice (sample)', '100 g', 130, 2.7, 28, 0.3], ['Dal, cooked (sample)', '1 bowl', 180, 11, 28, 3], ['Boiled egg (sample)', '1 egg', 78, 6, 0.6, 5]] as $f) {
             Food::firstOrCreate(['name' => $f[0], 'owner_user_id' => null],

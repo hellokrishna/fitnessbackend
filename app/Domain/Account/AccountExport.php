@@ -17,7 +17,7 @@ use ZipArchive;
 class AccountExport
 {
     /** Internal columns that are credentials or server file locations. */
-    private const HIDDEN = ['password', 'remember_token', 'token_hash', 'path', 'proof_path', 'qr_path', 'file_path', 'image_path'];
+    private const HIDDEN = ['password', 'remember_token', 'token_hash', 'path', 'proof_path', 'qr_path', 'file_path', 'image_path', 'photo_path'];
 
     /** Server path => name inside the archive. */
     private array $files = [];
@@ -71,6 +71,10 @@ class AccountExport
     {
         $security = AccountSecurity::of($user->id);
         $mine = fn ($q) => $q->where('user_id', $user->id);
+
+        if ($user->photo_path) {
+            $this->files[$user->photo_path] = 'profile-photo.jpg';
+        }
 
         return [
             'account' => $user->only(['id', 'name', 'email', 'phone', 'role', 'status', 'created_at', 'email_verified_at'])

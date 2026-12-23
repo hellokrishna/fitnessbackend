@@ -13,6 +13,7 @@ use App\Models\Relationship;
 use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Str;
 
 /**
  * Fans an in-app notice out to email, web push and SMS (spec §12.2). The in-app notice always exists;
@@ -127,6 +128,28 @@ class Notifier
         }
     }
 
+    /**
+     * Rings the person's devices for a call. Sent straight away and never retried, because a late ring is useless.
+     * Quiet hours and the push preference still apply.
+     */
+    public function ring(int $userId, string $callId, string $mode, string $link): void
+    {
+        $user = User::find($userId);
+        $prefs = $user ? $this->preferences($user) : null;
+        if (! $user || ! $this->eligible($user, 'push', $prefs, false) || self::quietUntil($prefs)) {
+            return;
+        }
+        foreach (PushSubscription::where('user_id', $userId)->get() as $subscription) {
+            try {
+                $this->push->send($subscription, [
+                    'type' => 'call', 'callId' => $callId, 'title' => "Incoming $mode call", 'body' => 'Tap to answer in Nexis.', 'url' => $link,
+                ], 45);
+            } catch (\Throwable $e) {
+                report($e);
+            }
+        }
+    }
+
     public function process(?string $noticeId = null): int
     {
         NoticeDelivery::where('status', 'sending')->where('updated_at', '<', now()->subMinutes(10))->update(['status' => 'pending']);
@@ -145,6 +168,39 @@ class Notifier
         }
 
         return $sent;
+    }
+
+    /** Missed and skipped workouts say who and which workout; everything else stays generic. */
+    public static function pushText(Notice $notice): array
+    {
+        $title = self::pushTitle($notice);
+
+        return ['title' => $title, 'body' => in_array($title, ['Missed workout', 'Workout skipped'], true) ? $notice->title : 'Tap to view it in Nexis.'];
+    }
+
+    /** The kind of update only. Lock screens never show names, health or payment details (spec §12.2). */
+    private static function pushTitle(Notice $notice): string
+    {
+        $link = $notice->link ?? '';
+        $has = fn (string ...$parts) => Str::contains($link, $parts);
+
+        return match (true) {
+            Str::startsWith($notice->title, 'Missed workout:') || Str::contains($notice->title, [' missed a workout:', ' did not finish a workout:']) => 'Missed workout',
+            Str::contains($notice->title, [' skipped a workout:', ' skipped part of a workout:', ' skipped a set in:']) => 'Workout skipped',
+            Str::contains($notice->title, ' completed a workout:') => 'Workout completed',
+            $has('/calendar') && Str::contains($notice->title, ' cancelled ') => 'Session cancelled',
+            Str::startsWith($notice->title, "Today's workout:") => 'Workout reminder',
+            Str::startsWith($notice->title, 'Gym session at ') => 'Gym time reminder',
+            $has('/messages') => Str::contains($notice->title, ' call from ') ? 'Missed call' : 'New message',
+            $has('/calendar') => 'Schedule update',
+            $has('/packages', '/payments', '/billing', '/invoices', '/commissions') => 'Payment update',
+            $has('/workouts', '/today') => 'Training update',
+            $has('/nutrition') => 'Nutrition update',
+            $has('/habits') => 'Habit update',
+            $has('/connection') => 'Connection update',
+            $has('/clients') => 'Client update',
+            default => 'Account update',
+        };
     }
 
     private function deliver(NoticeDelivery $delivery): bool
@@ -176,7 +232,8 @@ class Notifier
                 $delivered = 0;
                 foreach (PushSubscription::where('user_id', $user->id)->get() as $subscription) {
                     $delivered += $this->push->send($subscription, [
-                        'title' => 'Nexis Trainer', 'body' => 'You have a new update.', 'url' => $notice->link ?? '/', 'tag' => $notice->id,
+                        ...self::pushText($notice), 'url' => $notice->link ?? '/', 'tag' => $notice->id,
+                        'unread' => Notice::where('user_id', $user->id)->whereNull('read_at')->count(),
                     ]) ? 1 : 0;
                 }
                 if ($delivered === 0) {

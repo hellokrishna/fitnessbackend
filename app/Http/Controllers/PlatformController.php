@@ -13,6 +13,7 @@ use App\Models\Relationship;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 /** Platform settings and legal texts, plus the Super Admin queues for closures, reports and failed deliveries. */
@@ -113,7 +114,10 @@ class PlatformController extends Controller
         }
         if ($user->role === 'trainer') {
             DB::table('invitations')->where('trainer_id', $profile->id)->whereNull('revoked_at')->update(['revoked_at' => now()]);
-            $profile->update(['display_name' => 'Closed account', 'bio' => null, 'specialties' => null, 'experience' => null]);
+            $profile->update(['display_name' => 'Closed account', 'bio' => null, 'specialties' => null, 'experience' => null, 'listed' => false]);
+        }
+        if ($user->photo_path) {
+            Storage::disk('local')->delete($user->photo_path);
         }
         DB::table('sessions')->where('user_id', $user->id)->delete();
         DB::table('password_reset_tokens')->where('email', $user->email)->delete();
@@ -122,7 +126,7 @@ class PlatformController extends Controller
         AccountSecurity::where('user_id', $user->id)->delete();
         $user->forceFill([
             'name' => 'Closed account', 'email' => "closed-{$user->id}@closed.invalid", 'phone' => null,
-            'password' => Str::random(48), 'remember_token' => null, 'status' => 'closed', 'email_verified_at' => null,
+            'password' => Str::random(48), 'remember_token' => null, 'photo_path' => null, 'status' => 'closed', 'email_verified_at' => null,
         ])->save();
     }
 

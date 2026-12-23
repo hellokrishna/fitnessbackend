@@ -24,6 +24,14 @@ Artisan::command('nexis:mark-missed', fn () => $this->info(Coaching::markMissed(
 
 Schedule::command('nexis:mark-missed')->hourly()->withoutOverlapping();
 
+Artisan::command('nexis:reminders', function () {
+    foreach (\App\Domain\Reminders::run() as $kind => $count) {
+        $this->info("$kind: $count");
+    }
+})->purpose('Send workout and gym session reminders');
+
+Schedule::command('nexis:reminders')->everyMinute()->withoutOverlapping();
+
 Artisan::command('nexis:billing-lifecycle', function () {
     foreach (\App\Domain\Lifecycle::run() as $step => $count) {
         $this->info("$step: $count");

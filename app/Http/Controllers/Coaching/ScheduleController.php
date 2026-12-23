@@ -97,7 +97,7 @@ class ScheduleController extends Controller
             ->where('starts_at', '>=', $from->starts_at)->where('starts_at', '>', now())->update(['status' => 'cancelled']);
         Access::audit($user, 'appointment_series.cancelled', $series, ['count' => $count]);
         if ($count) {
-            Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id, "$count recurring sessions were cancelled",
+            Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id, $user->role === 'trainer' ? "$count recurring sessions were cancelled" : "{$user->name} cancelled $count recurring sessions",
                 $user->role === 'trainer' ? '/client/calendar' : '/trainer/calendar');
         }
 

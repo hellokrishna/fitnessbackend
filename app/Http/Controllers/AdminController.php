@@ -40,10 +40,10 @@ class AdminController extends Controller
     {
         $q = $request->string('q')->toString();
 
-        return TrainerProfile::with('user:id,name,email,phone,status')
+        return TrainerProfile::with('user:id,name,email,phone,status,photo_path')
             ->when($request->filled('review_state'), fn ($query) => $query->where('review_state', $request->review_state))
             ->when($q !== '', fn ($query) => $query->whereHas('user', fn ($u) => $u->where('name', 'like', "%$q%")->orWhere('email', 'like', "%$q%")))
-            ->latest()->paginate(25)->through(fn ($t) => $t->toArray() + ['state' => Access::commercialState($t)]);
+            ->latest()->paginate(25)->through(fn ($t) => $t->toArray() + ['state' => Access::commercialState($t), 'photo_url' => $t->user->photoUrl()]);
     }
 
     public function trainer(TrainerProfile $trainer, FeatureEvaluator $features)
@@ -52,7 +52,8 @@ class AdminController extends Controller
         $ids = Feature::pluck('id', 'key');
 
         return [
-            'trainer' => $trainer->load('user:id,name,email,phone,status'),
+            'trainer' => $trainer->load('user:id,name,email,phone,status,photo_path'),
+            'photo_url' => $trainer->user->photoUrl(),
             'commercial_state' => Access::commercialState($trainer),
             'features' => array_map(fn ($f) => $f + ['override' => $overrides->get($ids[$f['feature_key']])], $features->all($trainer)),
             'invoices' => PlatformInvoice::where('trainer_id', $trainer->id)->latest()->get(),
@@ -67,6 +68,16 @@ class AdminController extends Controller
         $trainer->update(['review_state' => $data['decision'], 'review_note' => $data['reason'] ?? null]);
         Access::audit($request->user(), 'trainer.review', $trainer, ['before' => $before, 'after' => $data['decision'], 'reason' => $data['reason'] ?? null]);
         Access::notify($trainer->user_id, "Your trainer profile is now {$data['decision']}", '/trainer/dashboard');
+
+        return $trainer;
+    }
+
+    /** Administrators may take a profile off the public website, but only its owner can publish it. */
+    public function unlist(Request $request, TrainerProfile $trainer)
+    {
+        $trainer->update(['listed' => false]);
+        Access::audit($request->user(), 'trainer.unlisted', $trainer);
+        Access::notify($trainer->user_id, 'An administrator removed your profile from the public website', '/trainer/settings');
 
         return $trainer;
     }

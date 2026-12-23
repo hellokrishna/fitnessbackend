@@ -12,7 +12,11 @@ return [
     'sms' => ['url' => env('SMS_API_URL'), 'token' => env('SMS_API_TOKEN'), 'sender' => env('SMS_SENDER', 'Nexis')],
     'google' => ['client_id' => env('GOOGLE_CLIENT_ID'), 'client_secret' => env('GOOGLE_CLIENT_SECRET')],
     'push' => ['public_key' => env('VAPID_PUBLIC_KEY'), 'private_key' => env('VAPID_PRIVATE_KEY'), 'subject' => env('VAPID_SUBJECT', 'mailto:support@nexis.local')],
-    'meetings' => ['base_url' => env('MEETING_BASE_URL')],
+    // In-app calls work without any account. A TURN server is needed for networks that block direct connections.
+    'calls' => [
+        'stun_url' => env('STUN_URL', 'stun:stun.l.google.com:19302'),
+        'turn_url' => env('TURN_URL'), 'turn_username' => env('TURN_USERNAME'), 'turn_credential' => env('TURN_CREDENTIAL'),
+    ],
 
     'requires' => [
         'ai.workout_assistant' => $ai, 'ai.food_recognition' => $ai, 'ai.progress_summary' => $ai, 'ai.smart_rescheduling' => $ai,
@@ -20,7 +24,5 @@ return [
         'ai.personalized_reminders' => $ai, 'ai.automated_reports' => $ai, 'ai.equipment_filtering' => $ai,
         'notifications.sms' => 'providers.sms.url',
         'notifications.push' => 'providers.push.public_key',
-        'communication.voice_calls' => 'providers.meetings.base_url',
-        'communication.video_calls' => 'providers.meetings.base_url',
     ],
 ];

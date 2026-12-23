@@ -43,7 +43,7 @@ class AccountTest extends TestCase
         // Start every test with no external provider configured, whatever the local .env holds.
         config([
             'providers.sms.url' => null, 'providers.google.client_id' => null, 'providers.google.client_secret' => null,
-            'providers.push.public_key' => null, 'providers.push.private_key' => null, 'providers.meetings.base_url' => null,
+            'providers.push.public_key' => null, 'providers.push.private_key' => null,
             'uploads.clamav_host' => null,
         ]);
     }
@@ -212,7 +212,6 @@ class AccountTest extends TestCase
 
         $trainer = $this->trainer();
         [$client, $rel] = $this->client($trainer);
-        $this->as($client)->postJson("/api/v1/relationships/{$rel->id}/call", ['mode' => 'video'])->assertForbidden();
         $this->as($client)->getJson('/api/v1/account')->assertOk()
             ->assertJsonPath('channels.push.available', false)->assertJsonPath('channels.sms.available', false);
     }
@@ -231,6 +230,7 @@ class AccountTest extends TestCase
         $this->travel(2)->minutes();
         $this->postJson('/api/v1/auth/otp/request', ['phone' => '9800000001'])->assertOk();
         $this->postJson('/api/v1/auth/otp/request', ['phone' => '9800000001'])->assertStatus(429);
+        $this->assertSame('+9779800000001', \App\Models\User::normalizePhone('977 980-0000001'));
         preg_match('/\b\d{6}\b/', Http::recorded()->last()[0]['message'], $m);
         $wrong = $m[0] === '000000' ? '111111' : '000000';
         $this->postJson('/api/v1/auth/otp/verify', ['phone' => '+9779800000001', 'code' => $wrong])->assertStatus(422);
@@ -290,7 +290,7 @@ class AccountTest extends TestCase
         {
             public function __construct(private array &$log) {}
 
-            public function send(PushSubscription $subscription, array $payload): bool
+            public function send(PushSubscription $subscription, array $payload, int $ttl = 86400): bool
             {
                 $this->log[] = $payload;
 
@@ -383,24 +383,75 @@ class AccountTest extends TestCase
         $this->assertSame(0, Message::count());
     }
 
-    public function test_blocking_reporting_and_call_links(): void
+    public function test_calls_ring_connect_and_end_only_for_the_two_people(): void
     {
-        config(['providers.meetings.base_url' => 'https://meet.example.test']);
+        $trainer = $this->trainer();
+        [$client, $rel] = $this->client($trainer);
+        [$stranger] = $this->client($trainer);
+        $start = "/api/v1/relationships/{$rel->id}/calls";
+
+        $id = $this->as($client)->postJson($start, ['mode' => 'video', 'offer' => 'v=0 offer'])->assertCreated()->json('id');
+        $this->as($trainer)->postJson($start, ['mode' => 'voice', 'offer' => 'v=0'])->assertStatus(409);
+        $this->as($client)->getJson('/api/v1/calls/incoming')->assertOk()->assertJson(['call' => null]);
+        $this->as($trainer)->getJson('/api/v1/calls/incoming')->assertOk()->assertJsonPath('call.id', $id)->assertJsonPath('call.offer', 'v=0 offer');
+        $this->as($stranger)->getJson('/api/v1/calls/incoming')->assertOk()->assertJson(['call' => null]);
+        $this->as($stranger)->getJson("/api/v1/calls/$id")->assertNotFound();
+        $this->as($stranger)->postJson("/api/v1/calls/$id/end")->assertNotFound();
+        $this->as($client)->postJson("/api/v1/calls/$id/answer", ['answer' => 'v=0'])->assertForbidden();
+
+        $this->as($trainer)->postJson("/api/v1/calls/$id/answer", ['answer' => 'v=0 answer'])->assertOk();
+        $this->as($client)->getJson("/api/v1/calls/$id")->assertOk()->assertJson(['status' => 'active', 'answer' => 'v=0 answer']);
+        $this->as($trainer)->postJson("/api/v1/calls/$id/end")->assertOk()->assertJson(['status' => 'ended']);
+        $this->as($client)->getJson("/api/v1/calls/$id")->assertJson(['status' => 'ended', 'answer' => null]);
+
+        // Nobody picks up: it stops ringing and leaves a missed-call notice.
+        $missed = $this->as($trainer)->postJson($start, ['mode' => 'voice', 'offer' => 'v=0'])->assertCreated()->json('id');
+        $this->travel(1)->minutes();
+        $this->as($client)->getJson('/api/v1/calls/incoming')->assertJson(['call' => null]);
+        $this->as($client)->postJson("/api/v1/calls/$missed/answer", ['answer' => 'v=0'])->assertStatus(409);
+        $this->assertDatabaseHas('notices', ['user_id' => $client->id, 'title' => "Missed voice call from {$trainer->name}"]);
+
+        Feature::where('key', 'communication.video_calls')->update(['global_enabled' => false]);
+        $this->as($client)->postJson($start, ['mode' => 'video', 'offer' => 'v=0'])->assertForbidden();
+    }
+
+    public function test_a_call_rings_the_phone_of_the_other_person(): void
+    {
+        config(['providers.push.public_key' => 'pub', 'providers.push.private_key' => 'priv']);
+        $pushed = new \ArrayObject;
+        $this->app->instance(PushSender::class, new class($pushed) extends PushSender
+        {
+            public function __construct(private \ArrayObject $log) {}
+
+            public function send(PushSubscription $subscription, array $payload, int $ttl = 86400): bool
+            {
+                $this->log[] = $payload + ['ttl' => $ttl, 'user' => $subscription->user_id];
+
+                return true;
+            }
+        });
+        $trainer = $this->trainer();
+        [$client, $rel] = $this->client($trainer);
+        PushSubscription::create(['user_id' => $trainer->id, 'endpoint_hash' => 'h', 'endpoint' => 'https://fcm.googleapis.com/x', 'public_key' => 'k', 'auth_token' => 'a']);
+
+        $id = $this->as($client)->postJson("/api/v1/relationships/{$rel->id}/calls", ['mode' => 'video', 'offer' => 'v=0'])->assertCreated()->json('id');
+
+        $this->assertCount(1, $pushed, 'one ring, and no ordinary notification on top of it');
+        $this->assertSame(['call', $id, 'Incoming video call', 45, $trainer->id],
+            [$pushed[0]['type'], $pushed[0]['callId'], $pushed[0]['title'], $pushed[0]['ttl'], $pushed[0]['user']]);
+    }
+
+    public function test_blocking_and_reporting(): void
+    {
         $trainer = $this->trainer();
         $admin = $this->user('super_admin');
         [$client, $rel] = $this->client($trainer);
         [, $otherRel] = $this->client($trainer);
         $send = "/api/v1/relationships/{$rel->id}/messages";
 
-        $mine = $this->as($client)->postJson("/api/v1/relationships/{$rel->id}/call", ['mode' => 'video'])->assertOk()->json('url');
-        $theirs = $this->as($trainer)->postJson("/api/v1/relationships/{$rel->id}/call", ['mode' => 'video'])->json('url');
-        $this->assertSame($mine, $theirs);
-        $this->assertNotSame($mine, $this->as($trainer)->postJson("/api/v1/relationships/{$otherRel->id}/call", ['mode' => 'video'])->json('url'));
-        $this->assertStringNotContainsString($rel->id, $mine);
-
         $this->as($client)->postJson("/api/v1/relationships/{$rel->id}/block")->assertNoContent();
         $this->as($trainer)->postJson($send, ['body' => 'Hi', 'client_key' => Str::random(8)])->assertForbidden();
-        $this->as($trainer)->postJson("/api/v1/relationships/{$rel->id}/call", ['mode' => 'voice'])->assertForbidden();
+        $this->as($trainer)->postJson("/api/v1/relationships/{$rel->id}/calls", ['mode' => 'voice', 'offer' => 'v=0'])->assertForbidden();
         $this->as($trainer)->deleteJson("/api/v1/relationships/{$rel->id}/block")->assertNoContent();
         $this->as($trainer)->postJson($send, ['body' => 'Hi', 'client_key' => 'x1'])->assertForbidden();
         $this->as($client)->deleteJson("/api/v1/relationships/{$rel->id}/block")->assertNoContent();

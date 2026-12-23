@@ -19,7 +19,7 @@ use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
-/** Attachments, voice notes, blocking, reporting, call links and email inside a trainer-client conversation. */
+/** Attachments, voice notes, blocking, reporting and email inside a trainer-client conversation. */
 class ChatController extends Controller
 {
     private const IMAGES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
@@ -159,28 +159,6 @@ class ChatController extends Controller
         }
 
         return response()->json(['id' => $report->id], 201);
-    }
-
-    /** A private room per relationship at the configured meeting provider. */
-    public function call(Request $request, string $id, FeatureEvaluator $features)
-    {
-        $user = $request->user();
-        $rel = Access::relationship($user, $id, true);
-        self::assertNotBlocked($rel);
-        $mode = $request->validate(['mode' => 'required|in:voice,video'])['mode'];
-        $features->require($rel->trainer, "communication.{$mode}_calls");
-        // Derived from the app key, so it cannot be guessed from the relationship ID.
-        $room = 'nexis-'.substr(hash_hmac('sha256', "meeting|{$rel->id}", (string) config('app.key')), 0, 40);
-        $url = rtrim((string) config('providers.meetings.base_url'), '/')."/$room".($mode === 'voice' ? '#config.startWithVideoMuted=true' : '');
-        Access::audit($user, "call.{$mode}_link_opened", $rel);
-        $title = Str::limit($user->name, 60)." started a $mode call";
-        $link = $user->role === 'trainer' ? '/client/messages' : '/trainer/messages';
-        $recipient = self::otherUserId($rel, $user);
-        if (! Notice::where(['user_id' => $recipient, 'title' => $title])->where('created_at', '>', now()->subMinutes(5))->exists()) {
-            Access::notify($recipient, $title, $link);
-        }
-
-        return ['url' => $url];
     }
 
     public function email(Request $request, string $id, FeatureEvaluator $features)

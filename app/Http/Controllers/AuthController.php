@@ -29,6 +29,7 @@ class AuthController extends Controller
 {
     public function register(Request $request)
     {
+        $request->merge(['phone' => User::normalizePhone($request->input('phone'))]);
         $data = $request->validate([
             'name' => 'required|string|max:100',
             'email' => 'required|email|max:190|unique:users',
@@ -36,14 +37,16 @@ class AuthController extends Controller
             'password' => ['required', 'confirmed', PasswordRule::min(10)],
             'role' => 'required|in:trainer,client', // public signup can never create a Super Admin
             'accept_terms' => 'accepted',
-        ]);
+            'ref' => 'nullable|string|max:20', // another trainer's invitation code
+        ], ['phone.regex' => 'Enter your 10-digit mobile number.']);
 
         $user = DB::transaction(function () use ($data) {
             $user = new User(['name' => $data['name'], 'email' => Str::lower($data['email']), 'phone' => $data['phone'] ?? null, 'password' => $data['password']]);
             $user->role = $data['role'];
             $user->save();
             if ($user->role === 'trainer') {
-                TrainerProfile::create(['user_id' => $user->id, 'display_name' => $user->name]);
+                $profile = TrainerProfile::create(['user_id' => $user->id, 'display_name' => $user->name]);
+                \App\Domain\Points::linkTrainer($profile, $data['ref'] ?? null); // an unknown code never blocks sign-up
             } else {
                 ClientProfile::create(['user_id' => $user->id]);
             }
@@ -190,7 +193,9 @@ class AuthController extends Controller
 
     public function readNotices(Request $request)
     {
-        Notice::where('user_id', $request->user()->id)->whereNull('read_at')->update(['read_at' => now()]);
+        // With an id, only that notice is marked; without one, all of them.
+        $id = $request->validate(['id' => 'nullable|string'])['id'] ?? null;
+        Notice::where('user_id', $request->user()->id)->whereNull('read_at')->when($id, fn ($q) => $q->whereKey($id))->update(['read_at' => now()]);
 
         return response()->noContent();
     }
@@ -200,6 +205,7 @@ class AuthController extends Controller
         $data = [
             'id' => $user->id, 'name' => $user->name, 'email' => $user->email, 'role' => $user->role,
             'verified' => $user->hasVerifiedEmail(),
+            'photo_url' => $user->photoUrl(),
             'unread' => Notice::where('user_id', $user->id)->whereNull('read_at')->count(),
             'features' => [],
         ];
@@ -208,14 +214,14 @@ class AuthController extends Controller
 
         if ($user->role === 'trainer') {
             $t = $user->trainer;
-            $data['trainer'] = $t->only(['id', 'display_name', 'bio', 'specialties', 'experience', 'timezone', 'review_state', 'review_note'])
+            $data['trainer'] = $t->only(['id', 'display_name', 'bio', 'specialties', 'experience', 'timezone', 'review_state', 'review_note', 'listed'])
                 + ['commercial_state' => Access::commercialState($t), 'operational' => Access::operational($t)];
             $data['features'] = $enabled($t);
         }
         if ($user->role === 'client') {
             $rel = Relationship::with('trainer')->where('client_id', $user->client->id)->where('status', 'active')->first();
             $data['client'] = $user->client->only(['id', 'timezone', 'weight_unit', 'preferences', 'limitations']);
-            $data['connection'] = $rel ? ['id' => $rel->id, 'trainer_name' => $rel->trainer->display_name] : null;
+            $data['connection'] = $rel ? ['id' => $rel->id, 'trainer_name' => $rel->trainer->display_name, 'trainer_photo' => $rel->trainer->user->photoUrl()] : null;
             $data['features'] = $rel ? $enabled($rel->trainer) : [];
         }
 

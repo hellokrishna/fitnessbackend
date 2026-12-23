@@ -10,6 +10,7 @@ use App\Models\Food;
 use App\Models\MealTemplate;
 use App\Models\MealTemplateAssignment;
 use App\Models\Relationship;
+use App\Models\User;
 use App\Models\TrainerProfile;
 use Illuminate\Http\Request;
 
@@ -77,11 +78,17 @@ class GuidanceController extends Controller
         $template = MealTemplate::where('trainer_id', $this->trainer($request)->id)->findOrFail($id);
         $data = $request->validate(['relationship_id' => 'required|string', 'note' => 'nullable|string|max:500']);
         $rel = CoachingScope::trainerClient($request->user(), $data['relationship_id'], self::KEY);
+        return self::give($request->user(), $template, $rel, $data['note'] ?? null);
+    }
+
+    /** The client gets a snapshot, so later template edits do not change what they were given. */
+    public static function give(User $by, MealTemplate $template, Relationship $rel, ?string $note = null): MealTemplateAssignment
+    {
         $assignment = MealTemplateAssignment::updateOrCreate(
             ['relationship_id' => $rel->id, 'meal_template_id' => $template->id, 'status' => 'active'],
-            ['snapshot' => $template->only(['name', 'description', 'sections']), 'note' => $data['note'] ?? null, 'acknowledged_at' => null],
+            ['snapshot' => $template->only(['name', 'description', 'sections']), 'note' => $note, 'acknowledged_at' => null],
         );
-        Access::audit($request->user(), 'meal_guidance.assigned', $assignment);
+        Access::audit($by, 'meal_guidance.assigned', $assignment);
         Access::notify($rel->client->user_id, "Meal guidance from your trainer: {$template->name}", '/client/nutrition');
 
         return $assignment;

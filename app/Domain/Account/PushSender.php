@@ -24,7 +24,7 @@ class PushSender
     }
 
     /** True when delivered; false when the subscription is gone and was removed. Other failures throw. */
-    public function send(PushSubscription $subscription, array $payload): bool
+    public function send(PushSubscription $subscription, array $payload, int $ttl = 86400): bool
     {
         $push = new WebPush(['VAPID' => [
             'subject' => config('providers.push.subject'),
@@ -34,7 +34,8 @@ class PushSender
         $report = $push->sendOneNotification(
             Subscription::create(['endpoint' => $subscription->endpoint, 'keys' => ['p256dh' => $subscription->public_key, 'auth' => $subscription->auth_token]]),
             json_encode($payload),
-            ['TTL' => 3600],
+            // Held while the device is off (a day, or only as long as a call rings); high urgency wakes a sleeping phone.
+            ['TTL' => $ttl, 'urgency' => 'high'],
         );
         if ($report->isSuccess()) {
             return true;

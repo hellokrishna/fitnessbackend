@@ -25,8 +25,14 @@ class Coaching
             $assignment = Assignment::create([
                 'relationship_id' => $rel->id, 'program_id' => $program->id, 'program_version' => $program->version,
                 'name' => $program->name, 'progression' => $program->progression, 'start_date' => $start,
+                'meals' => collect($program->days)->filter(fn ($d) => ! empty($d['meals']))->map(fn ($d) => [
+                    'date' => $start->copy()->addDays($d['day_offset'])->toDateString(), 'items' => $d['meals'],
+                ])->values()->all(),
             ]);
             foreach (array_values($program->days) as $i => $day) {
+                if (empty($day['exercises'])) {
+                    continue; // a rest day that only has meals
+                }
                 Workout::create([
                     'assignment_id' => $assignment->id, 'relationship_id' => $rel->id, 'client_id' => $rel->client_id,
                     'sequence_index' => $i, 'title' => $day['title'], 'exercises' => $day['exercises'],
@@ -64,7 +70,10 @@ class Coaching
                         $workout->update(['scheduled_date' => $workout->scheduled_date->copy()->addDays($days)]);
                     }
                 }
-                $assignment->update(['status' => 'active', 'paused_at' => null]);
+                // Meals still ahead move with the workouts.
+                $meals = collect($assignment->meals)->map(fn ($m) => $days > 0 && $m['date'] >= $pausedOn->toDateString()
+                    ? ['date' => Carbon::parse($m['date'])->addDays($days)->toDateString()] + $m : $m)->all();
+                $assignment->update(['status' => 'active', 'paused_at' => null, 'meals' => $meals]);
             }
         });
     }
@@ -93,6 +102,7 @@ class Coaching
     {
         $cutoff = now()->subDays(config('nexis.missed_grace_days'))->toDateString();
 
+        // Alerts are sent separately, as soon as the day ends (Reminders::missedWorkouts).
         return Workout::where('status', 'scheduled')->whereNull('released_at')->where('scheduled_date', '<', $cutoff)
             ->whereHas('assignment', fn ($q) => $q->where('progression', 'calendar')->where('status', 'active'))
             ->update(['status' => 'missed']);

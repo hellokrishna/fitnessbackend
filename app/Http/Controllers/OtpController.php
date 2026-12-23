@@ -15,14 +15,10 @@ class OtpController extends Controller
 {
     private const MESSAGE = 'If that number is verified on an account, a sign-in code has been sent.';
 
-    /** Accepts spaces and local Nepali mobile numbers (default +977). */
     private function phone(Request $request): string
     {
-        $phone = preg_replace('/[\s\-()]/', '', (string) $request->input('phone'));
-        if (preg_match('/^9\d{9}$/', $phone)) {
-            $phone = '+977'.$phone;
-        }
-        abort_unless(preg_match('/^\+[1-9]\d{7,14}$/', $phone), 422, 'Enter a phone number with its country code.');
+        $phone = (string) User::normalizePhone($request->input('phone'));
+        abort_unless(preg_match('/^\+[1-9]\d{7,14}$/', $phone), 422, 'Enter your 10-digit mobile number.');
 
         return $phone;
     }

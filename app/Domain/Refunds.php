@@ -55,6 +55,9 @@ class Refunds
                 ? ($paidAfter === 0 ? 'refunded' : 'part_refunded')
                 : ($paidAfter === 0 ? 'issued' : 'partially_paid');
             $invoice->save();
+            if ($paidAfter === 0 && $package) {
+                Points::packageRefunded($invoice);
+            }
 
             self::reverseCommission($payment, $reversal, $before + $amount);
 
@@ -116,6 +119,7 @@ class Refunds
             abort_if($invoice->paid_minor > 0, 409, 'Money has been received on this invoice. Record a refund or reversal instead.');
             abort_unless(in_array($invoice->status, ['issued', 'partially_paid']), 409, 'This invoice can no longer be voided.');
             $invoice->update(['status' => 'void', 'void_reason' => $reason, 'voided_at' => now()]);
+            Points::release($invoice->relationship_id, $invoice->id);
             PaymentProof::where('invoice_id', $invoice->id)->where('status', 'submitted')
                 ->update(['status' => 'rejected', 'review_note' => 'Invoice voided: '.mb_substr($reason, 0, 200)]);
             Access::audit($actor, 'invoice.voided', $invoice, ['reason' => $reason]);

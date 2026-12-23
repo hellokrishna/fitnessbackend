@@ -12,6 +12,7 @@ use App\Domain\Ai\Quota;
 use App\Models\AiConsent;
 use App\Models\AiReminder;
 use App\Models\AiRequest;
+use App\Models\ClientPackage;
 use App\Models\Program;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
@@ -132,10 +133,14 @@ class AiController extends Controller
         $rel = Relationship::where('client_id', $client->id)->where('status', 'active')->first();
         $enabled = $rel ? collect(array_keys(AiService::MODULES))->filter(fn ($k) => $this->ai->decide($rel->trainer, $k)['enabled'])->values() : collect();
 
+        $food = $enabled->contains('ai.food_recognition');
+        $premium = $food && ClientPackage::includesAiFood($client->id, $rel->trainer_id);
+
         return [
             'configured' => $this->provider->configured(),
             // Clients see availability only, never plan or override details.
-            'food_recognition' => $enabled->contains('ai.food_recognition'),
+            'food_recognition' => $premium,
+            'food_needs_premium' => $food && ! $premium,
             'any_ai' => $enabled->isNotEmpty(),
             'consents' => collect(AiConsent::PURPOSES)->mapWithKeys(fn ($p) => [$p => AiConsent::has($client->id, $p)]),
             'drafts' => AiRequest::where('user_id', $request->user()->id)->where('state', 'needs_review')->latest()->limit(5)->get()

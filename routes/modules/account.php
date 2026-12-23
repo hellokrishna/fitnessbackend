@@ -1,10 +1,12 @@
 <?php
 
 use App\Http\Controllers\AccountController;
+use App\Http\Controllers\CallController;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\GoogleController;
 use App\Http\Controllers\OtpController;
 use App\Http\Controllers\PlatformController;
+use App\Http\Controllers\ProfilePhotoController;
 use Illuminate\Support\Facades\Route;
 use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
@@ -13,6 +15,9 @@ use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 // session cookie would overwrite the signed-in one and log the user straight back out.
 Route::middleware('throttle:api')->withoutMiddleware(EnsureFrontendRequestsAreStateful::class)->group(function () {
     Route::get('public/settings', [PlatformController::class, 'publicSettings']);
+    Route::get('public/trainers', [ProfilePhotoController::class, 'trainers']);
+    Route::get('public/trainers/{trainer}', [ProfilePhotoController::class, 'publicTrainer']);
+    Route::get('public/trainers/{trainer}/photo', [ProfilePhotoController::class, 'trainerPhoto']);
     Route::get('public/legal/{doc}', [PlatformController::class, 'legal'])->whereIn('doc', ['terms', 'privacy']);
     Route::get('auth/providers', fn () => [
         'google' => GoogleController::configured(),
@@ -33,8 +38,12 @@ Route::middleware(['web', 'throttle:api'])->withoutMiddleware(EnsureFrontendRequ
 
 // ---- signed in ----
 Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
+    Route::get('photos/{user}', [ProfilePhotoController::class, 'show']);
+
     Route::prefix('account')->group(function () {
         Route::get('/', [AccountController::class, 'show']);
+        Route::post('photo', [ProfilePhotoController::class, 'store'])->middleware('throttle:20,10');
+        Route::delete('photo', [ProfilePhotoController::class, 'destroy']);
         Route::get('sessions', [AccountController::class, 'sessions']);
         Route::delete('sessions', [AccountController::class, 'revokeOtherSessions']);
         Route::delete('sessions/{key}', [AccountController::class, 'revokeSession']);
@@ -72,7 +81,12 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::post('relationships/{id}/block', [ChatController::class, 'block']);
         Route::delete('relationships/{id}/block', [ChatController::class, 'unblock']);
         Route::post('relationships/{id}/report', [ChatController::class, 'report'])->middleware('throttle:10,10');
-        Route::post('relationships/{id}/call', [ChatController::class, 'call']);
+        Route::get('calls/config', [CallController::class, 'config']);
+        Route::get('calls/incoming', [CallController::class, 'incoming']);
+        Route::get('calls/{id}', [CallController::class, 'show']);
+        Route::post('relationships/{id}/calls', [CallController::class, 'start'])->middleware('throttle:10,1');
+        Route::post('calls/{id}/answer', [CallController::class, 'answer']);
+        Route::post('calls/{id}/end', [CallController::class, 'end']);
         Route::post('relationships/{id}/email', [ChatController::class, 'email'])->middleware('throttle:10,10');
     });
 });

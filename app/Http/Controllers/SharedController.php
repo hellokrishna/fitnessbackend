@@ -146,7 +146,8 @@ class SharedController extends Controller
         });
         Access::audit($user, "appointment.{$data['action']}", $appointment);
         $rel = $appointment->relationship;
-        Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id, "Appointment {$appointment->status}",
+        Access::notify($user->role === 'trainer' ? $rel->client->user_id : $rel->trainer->user_id,
+            $user->role === 'client' ? "{$user->name} cancelled a gym session" : "Appointment {$appointment->status}",
             $user->role === 'trainer' ? '/client/calendar' : '/trainer/calendar');
 
         return $appointment->unsetRelation('relationship')->toArray() + ['credit_consumed' => $charged];

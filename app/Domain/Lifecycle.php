@@ -128,7 +128,7 @@ class Lifecycle
     }
 
     /** The unique key makes a reminder go out at most once, even with overlapping runs. */
-    private static function once(string $key, int $userId, string $title, string $link): int
+    public static function once(string $key, int $userId, string $title, string $link): int
     {
         return DB::transaction(function () use ($key, $userId, $title, $link) {
             $new = DB::table('reminder_logs')->insertOrIgnore(['id' => (string) Str::ulid(), 'key' => $key, 'created_at' => now(), 'updated_at' => now()]);

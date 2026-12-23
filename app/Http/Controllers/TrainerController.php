@@ -40,7 +40,7 @@ class TrainerController extends Controller
         $trainer = Access::trainer($request->user(), false);
         $trainer->update($request->validate([
             'display_name' => 'required|string|max:100', 'bio' => 'nullable|string|max:2000', 'specialties' => 'nullable|string|max:255',
-            'experience' => 'nullable|string|max:255', 'timezone' => 'required|timezone',
+            'experience' => 'nullable|string|max:255', 'timezone' => 'required|timezone', 'listed' => 'sometimes|boolean',
         ]));
 
         return $trainer;
@@ -82,6 +82,7 @@ class TrainerController extends Controller
             if ($open = PlatformInvoice::where('trainer_id', $trainer->id)->whereIn('status', ['issued', 'submitted'])->first()) {
                 abort_if($open->status === 'submitted', 409, 'A payment is already awaiting review.');
                 $open->update(['status' => 'void']);
+                \App\Domain\Points::release($trainer->id, $open->id);
                 TrainerSubscription::whereKey($open->subscription_id)->update(['state' => 'cancelled']);
             }
             $firstTime = ! PlatformInvoice::where('trainer_id', $trainer->id)->where('status', 'paid')->exists();
@@ -244,9 +245,13 @@ class TrainerController extends Controller
         $t = Access::trainer($request->user());
         $data = $request->validate([
             'name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000', 'progression' => 'required|in:calendar,sequential',
-            'days' => 'required|array|min:1|max:84',
+            'days' => 'required|array|min:1|max:93',
             'days.*.title' => 'required|string|max:100', 'days.*.day_offset' => 'required|integer|between:0,365|distinct',
-            'days.*.exercises' => 'required|array|min:1|max:20',
+            'days.*.exercises' => 'present|array|max:20',
+            // Each day can carry the trainer's meal plan, also on rest days with no exercises.
+            'days.*.meals' => 'nullable|array|max:8', 'days.*.meals.*.meal' => 'required|in:breakfast,lunch,snack,dinner,other',
+            'days.*.meals.*.text' => 'required|string|max:500', 'days.*.meals.*.kcal' => 'nullable|integer|between:0,5000',
+            'days.*.exercises.*.muscle' => 'nullable|string|max:80',
             'days.*.exercises.*.exercise_id' => 'required|string',
             'days.*.exercises.*.sets' => 'required|integer|between:1,12',
             'days.*.exercises.*.reps' => 'nullable|string|max:20',
@@ -258,13 +263,23 @@ class TrainerController extends Controller
             'days.*.exercises.*.notes' => 'nullable|string|max:500',
         ]);
 
+        foreach ($data['days'] as $i => $day) {
+            $data['days'][$i]['exercises'] ??= [];
+            abort_if(! $data['days'][$i]['exercises'] && empty($day['meals']), 422, "Add an exercise or a meal to {$day['title']}.");
+        }
+
         // Name, media and tracking type are copied from the catalog, never taken from the request.
         $ids = collect($data['days'])->pluck('exercises.*.exercise_id')->flatten()->unique();
         $catalog = Exercise::whereIn('id', $ids)->where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))
             ->where('status', 'published')->get()->keyBy('id');
         abort_if($catalog->count() !== $ids->count(), 422, 'A selected exercise is unavailable.');
         $data['days'] = collect($data['days'])->sortBy('day_offset')->values()->map(function ($day) use ($catalog) {
-            $day['exercises'] = array_map(fn ($e) => $e + $catalog[$e['exercise_id']]->only(['name', 'tracking_type', 'instructions', 'media_url', 'equipment']), $day['exercises']);
+            $day['exercises'] = array_map(function ($e) use ($catalog) {
+                $item = $catalog[$e['exercise_id']];
+                $e['muscle'] = ($e['muscle'] ?? null) ?: $item->muscle_group;
+
+                return $e + $item->only(['name', 'tracking_type', 'instructions', 'media_url', 'equipment']);
+            }, $day['exercises']);
 
             return $day;
         })->all();
@@ -334,6 +349,80 @@ class TrainerController extends Controller
         })->all();
     }
 
+    public function starters()
+    {
+        return \App\Domain\StarterTemplates::all();
+    }
+
+    /** Sends one workout plan and/or one diet plan to several clients at once. */
+    public function share(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate([
+            'relationship_ids' => 'required|array|min:1|max:100', 'relationship_ids.*' => 'required|string|distinct',
+            'program_id' => 'nullable|string', 'starter_workout' => 'nullable|string',
+            'meal_template_id' => 'nullable|string', 'starter_diet' => 'nullable|string',
+            'start_date' => 'required_with:program_id,starter_workout|nullable|date|after_or_equal:yesterday',
+            'note' => 'nullable|string|max:500',
+        ]);
+        $workout = ! empty($data['program_id']) || ! empty($data['starter_workout']);
+        $diet = ! empty($data['meal_template_id']) || ! empty($data['starter_diet']);
+        abort_unless($workout || $diet, 422, 'Choose a workout plan or a diet plan.');
+        if ($diet) {
+            app(\App\Domain\Entitlements\FeatureEvaluator::class)->require($t, 'nutrition.meal_templates');
+        }
+        // Every client is checked before anything is sent.
+        $rels = array_map(fn ($id) => Access::relationship($request->user(), $id, true), $data['relationship_ids']);
+
+        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $t, $data, $rels, $workout, $diet) {
+            $program = ! $workout ? null : (! empty($data['program_id'])
+                ? Program::where('trainer_id', $t->id)->findOrFail($data['program_id'])
+                : \App\Domain\StarterTemplates::program($t, $data['starter_workout']));
+            $template = ! $diet ? null : (! empty($data['meal_template_id'])
+                ? \App\Models\MealTemplate::where('trainer_id', $t->id)->findOrFail($data['meal_template_id'])
+                : \App\Domain\StarterTemplates::diet($t, $data['starter_diet']));
+            foreach ($rels as $rel) {
+                if ($program) {
+                    Coaching::assign($program, $rel, Carbon::parse($data['start_date']));
+                }
+                if ($template) {
+                    \App\Http\Controllers\Coaching\GuidanceController::give($request->user(), $template, $rel, $data['note'] ?? null);
+                }
+            }
+
+            return ['clients' => count($rels)];
+        });
+    }
+
+    /** Who is keeping up: each active client's workouts and food logging over the last 7 days. */
+    public function tracking(Request $request)
+    {
+        $trainer = Access::trainer($request->user());
+
+        return Relationship::with('client.user')->where('trainer_id', $trainer->id)->where('status', 'active')->get()->map(function ($rel) {
+            $today = now($rel->client->timezone)->toDateString();
+            $from = now($rel->client->timezone)->subDays(6)->toDateString();
+            $workouts = Workout::where('relationship_id', $rel->id)->where('status', '!=', 'cancelled')
+                ->whereDate('scheduled_date', '>=', $from)->whereDate('scheduled_date', '<=', $today)->get(['status', 'scheduled_date']);
+
+            return [
+                'id' => $rel->id, 'name' => $rel->client->user->name,
+                'programs' => \App\Models\Assignment::where('relationship_id', $rel->id)->where('status', 'active')->pluck('name'),
+                'diets' => \App\Models\MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->get()->map(fn ($a) => $a->snapshot['name']),
+                'planned' => $workouts->count(),
+                'done' => $workouts->whereIn('status', ['completed', 'partial'])->count(),
+                'skipped' => $workouts->where('status', 'skipped')->count(),
+                // Past days that were never done count as missed, even during the catch-up day.
+                'missed' => $workouts->filter(fn ($w) => $w->status === 'missed'
+                    || (in_array($w->status, ['scheduled', 'in_progress']) && $w->scheduled_date->toDateString() < $today))->count(),
+                'meal_days' => $rel->share_nutrition
+                    ? \App\Models\Meal::where('client_id', $rel->client_id)->whereDate('eaten_on', '>=', $from)->whereDate('eaten_on', '<=', $today)
+                        ->pluck('eaten_on')->map(fn ($d) => substr((string) $d, 0, 10))->unique()->count()
+                    : null,
+            ];
+        })->sortByDesc(fn ($c) => $c['missed'] + $c['skipped'])->values();
+    }
+
     // ---- packages, payment methods, availability ----
 
     public function packages(Request $request)
@@ -346,7 +435,9 @@ class TrainerController extends Controller
         $t = Access::trainer($request->user());
         $data = $request->validate([
             'name' => 'required|string|max:100', 'description' => 'nullable|string|max:2000', 'price_minor' => 'required|integer|min:100',
-            'session_count' => 'required|integer|between:0,1000', 'validity_days' => 'required|integer|between:1,1095', 'is_active' => 'boolean',
+            'session_count' => 'required|integer|between:0,1000', 'validity_days' => 'required|integer|between:1,1095', 'is_active' => 'boolean', 'ai_food' => 'boolean',
+            'program_id' => ['nullable', 'string', \Illuminate\Validation\Rule::exists('programs', 'id')->where('trainer_id', $t->id)],
+            'meal_template_id' => ['nullable', 'string', \Illuminate\Validation\Rule::exists('meal_templates', 'id')->where('trainer_id', $t->id)],
         ]);
         if ($id) {
             return tap(Package::where('trainer_id', $t->id)->findOrFail($id))->update($data);

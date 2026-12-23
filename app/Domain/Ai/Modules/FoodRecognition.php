@@ -5,6 +5,7 @@ namespace App\Domain\Ai\Modules;
 use App\Domain\Ai\AiFailure;
 use App\Models\AiConsent;
 use App\Models\AiRequest;
+use App\Models\ClientPackage;
 use App\Models\Food;
 use App\Models\Meal;
 use App\Models\Relationship;
@@ -33,6 +34,9 @@ class FoodRecognition extends Module
         }
         if (! Relationship::where('client_id', $request->client_id)->where('trainer_id', $request->trainer_id)->where('status', 'active')->exists()) {
             throw new AiFailure('connection_inactive');
+        }
+        if (! ClientPackage::includesAiFood($request->client_id, $request->trainer_id)) {
+            throw new AiFailure('premium_required', 'denied', 'AI calorie estimates need an active premium package.');
         }
 
         return ['data' => ['catalog' => $this->foods($request)->orderBy('name')->limit(300)->get()

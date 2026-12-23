@@ -7,6 +7,8 @@ use App\Domain\Entitlements\FeatureEvaluator;
 use App\Jobs\RunAiRequest;
 use App\Models\AiConsent;
 use App\Models\AiRequest;
+use App\Models\ClientInvoice;
+use App\Models\ClientPackage;
 use App\Models\ClientProfile;
 use App\Models\Exercise;
 use App\Models\Feature;
@@ -273,7 +275,14 @@ class AiTest extends TestCase
 
         $send()->assertForbidden();
         Http::assertNothingSent();
-        $this->as($client)->postJson('/api/v1/client/ai/consent', ['purpose' => 'food_photo', 'granted' => true])->assertOk()->assertJsonPath('food_recognition', true);
+        $this->as($client)->postJson('/api/v1/client/ai/consent', ['purpose' => 'food_photo', 'granted' => true])->assertOk()
+            ->assertJsonPath('food_recognition', false)->assertJsonPath('food_needs_premium', true);
+        $send()->assertForbidden();
+        Http::assertNothingSent();
+        $invoice = ClientInvoice::create(['relationship_id' => $rel->id, 'number' => 'INV-AI', 'currency' => 'NPR', 'amount_minor' => 1000, 'terms' => []]);
+        ClientPackage::create(['relationship_id' => $rel->id, 'invoice_id' => $invoice->id, 'name' => 'Premium', 'ai_food' => true,
+            'starts_at' => now(), 'expires_at' => now()->addMonth()]);
+        $this->as($client)->getJson('/api/v1/client/ai')->assertOk()->assertJsonPath('food_recognition', true);
 
         $candidate = ['name' => 'Rice', 'food_id' => $food->id, 'servings' => 1.5, 'confidence' => 0.6];
         $this->reply = ['candidates' => [$candidate, ['name' => 'Lentil soup', 'food_id' => null, 'servings' => 1, 'kcal' => 150, 'confidence' => 0.4]]];

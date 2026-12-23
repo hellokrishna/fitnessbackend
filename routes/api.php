@@ -3,6 +3,8 @@
 use App\Http\Controllers\AdminController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
+use App\Http\Controllers\GrowthController;
+use App\Http\Controllers\RewardController;
 use App\Http\Controllers\SharedController;
 use App\Http\Controllers\TrainerController;
 use Illuminate\Support\Facades\Route;
@@ -21,6 +23,7 @@ Route::prefix('v1')->group(function () {
         Route::post('auth/password/reset', [AuthController::class, 'reset']);
         Route::get('invitations/{token}/preview', [ClientController::class, 'previewInvite']);
     });
+    Route::get('public/trainers/{trainer}/packages', [GrowthController::class, 'publicPackages'])->middleware('throttle:api');
     Route::get('auth/verify/{id}/{hash}', [AuthController::class, 'verify'])->middleware('signed:relative')->name('verification.verify');
 
     Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
@@ -35,6 +38,7 @@ Route::prefix('v1')->group(function () {
             Route::get('trainers', [AdminController::class, 'trainers']);
             Route::get('trainers/{trainer}', [AdminController::class, 'trainer']);
             Route::post('trainers/{trainer}/review', [AdminController::class, 'review']);
+            Route::post('trainers/{trainer}/unlist', [AdminController::class, 'unlist']);
             Route::post('trainers/{trainer}/features', [AdminController::class, 'setOverride']);
             Route::get('features', [AdminController::class, 'features']);
             Route::post('features/{feature}', [AdminController::class, 'globalFeature']);
@@ -54,6 +58,10 @@ Route::prefix('v1')->group(function () {
             Route::get('billing', [TrainerController::class, 'billing']);
             Route::post('subscribe', [TrainerController::class, 'subscribe']);
             Route::post('invoices/{id}/proof', [TrainerController::class, 'platformProof']);
+            Route::post('invoices/{id}/points', [RewardController::class, 'usePoints']);
+            Route::get('rewards', [RewardController::class, 'show']);
+            Route::post('rewards', [RewardController::class, 'saveRules']);
+            Route::post('rewards/code', [RewardController::class, 'enterCode']);
             Route::get('dashboard', [TrainerController::class, 'dashboard']);
             Route::get('clients', [TrainerController::class, 'clients']);
             Route::get('clients/{id}', [TrainerController::class, 'client']);
@@ -62,6 +70,12 @@ Route::prefix('v1')->group(function () {
             Route::get('invitations', [TrainerController::class, 'invitations']);
             Route::post('invitations', [TrainerController::class, 'invite']);
             Route::delete('invitations/{id}', [TrainerController::class, 'revokeInvite']);
+            Route::get('qr', [GrowthController::class, 'qr']);
+            Route::post('qr/reset', [GrowthController::class, 'resetQr']);
+            Route::post('referral', [GrowthController::class, 'referral']);
+            Route::post('invitations/email', [GrowthController::class, 'emailInvites'])->middleware('throttle:5,10');
+            Route::get('promo-codes', [GrowthController::class, 'promoCodes']);
+            Route::post('promo-codes/{id?}', [GrowthController::class, 'savePromoCode']);
             Route::get('exercises', [TrainerController::class, 'exercises']);
             Route::post('exercises', [TrainerController::class, 'saveExercise']);
             Route::get('programs', [TrainerController::class, 'programs']);
@@ -69,6 +83,9 @@ Route::prefix('v1')->group(function () {
             Route::post('programs/{id?}', [TrainerController::class, 'saveProgram']);
             Route::post('workouts/{id}', [TrainerController::class, 'workoutAction']);
             Route::post('meals/{id}/feedback', [SharedController::class, 'mealFeedback']);
+            Route::get('tracking', [TrainerController::class, 'tracking']);
+            Route::get('starters', [TrainerController::class, 'starters']);
+            Route::post('share', [TrainerController::class, 'share']);
             Route::get('packages', [TrainerController::class, 'packages']);
             Route::post('packages/{id?}', [TrainerController::class, 'savePackage']);
             Route::get('payment-methods', [TrainerController::class, 'paymentMethods']);
@@ -102,6 +119,7 @@ Route::prefix('v1')->group(function () {
             Route::post('goals/{id?}', [ClientController::class, 'saveGoal']);
             Route::post('checkins', [ClientController::class, 'checkin']);
             Route::get('billing', [ClientController::class, 'billing']);
+            Route::get('referral', [GrowthController::class, 'referralLink']);
             Route::post('packages/{id}', [ClientController::class, 'choosePackage']);
             Route::post('invoices/{id}/proof', [ClientController::class, 'submitProof']);
         });

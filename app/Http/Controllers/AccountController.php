@@ -197,7 +197,8 @@ class AccountController extends Controller
     public function sendPhoneCode(Request $request, SmsSender $sms)
     {
         abort_unless($sms->configured(), 503, 'SMS is not available.');
-        $data = $request->validate(['phone' => ['required', 'regex:/^\+[1-9]\d{7,14}$/']]);
+        $request->merge(['phone' => \App\Models\User::normalizePhone($request->input('phone'))]);
+        $data = $request->validate(['phone' => ['required', 'regex:/^\+[1-9]\d{7,14}$/']], ['phone.regex' => 'Enter your 10-digit mobile number.']);
         $user = $request->user();
         $key = "phone-verify:{$user->id}";
         abort_if(RateLimiter::tooManyAttempts($key, 5), 429, 'Too many codes requested. Try again later.');
