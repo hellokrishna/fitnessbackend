@@ -1,0 +1,388 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Domain\Access;
+use App\Domain\Coaching;
+use App\Models\Appointment;
+use App\Models\Assignment;
+use App\Models\AvailabilityRule;
+use App\Models\Checkin;
+use App\Models\ClientInvoice;
+use App\Models\ClientPackage;
+use App\Models\CommissionEntry;
+use App\Models\Exercise;
+use App\Models\Goal;
+use App\Models\Invitation;
+use App\Models\Meal;
+use App\Models\Measurement;
+use App\Models\Package;
+use App\Models\PaymentMethod;
+use App\Models\PaymentProof;
+use App\Models\PlatformInvoice;
+use App\Models\PlatformPlan;
+use App\Models\Program;
+use App\Models\Relationship;
+use App\Models\TrainerNote;
+use App\Models\TrainerSubscription;
+use App\Models\Workout;
+use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class TrainerController extends Controller
+{
+    // ---- onboarding and Nexis billing (allowed before the account is operational) ----
+
+    public function saveProfile(Request $request)
+    {
+        $trainer = Access::trainer($request->user(), false);
+        $trainer->update($request->validate([
+            'display_name' => 'required|string|max:100', 'bio' => 'nullable|string|max:2000', 'specialties' => 'nullable|string|max:255',
+            'experience' => 'nullable|string|max:255', 'timezone' => 'required|timezone',
+        ]));
+
+        return $trainer;
+    }
+
+    public function submit(Request $request)
+    {
+        $trainer = Access::trainer($request->user(), false);
+        abort_unless($request->user()->hasVerifiedEmail(), 403, 'Verify your email before submitting.');
+        abort_unless(in_array($trainer->review_state, ['draft', 'rejected']), 409, 'Already submitted.');
+        abort_unless($trainer->bio && $trainer->specialties, 422, 'Add a biography and specialties first.');
+        $trainer->update(['review_state' => 'submitted', 'review_note' => null]);
+        Access::audit($request->user(), 'trainer.submitted', $trainer);
+
+        return $trainer;
+    }
+
+    public function billing(Request $request)
+    {
+        $trainer = Access::trainer($request->user(), false);
+
+        return [
+            'state' => Access::commercialState($trainer),
+            'plans' => PlatformPlan::where('is_active', true)->orderBy('price_minor')->get(),
+            'subscriptions' => TrainerSubscription::where('trainer_id', $trainer->id)->latest()->get(),
+            'invoices' => PlatformInvoice::where('trainer_id', $trainer->id)->latest()->get(),
+            'commission' => CommissionEntry::where('trainer_id', $trainer->id)->latest()->limit(100)->get(),
+        ];
+    }
+
+    public function subscribe(Request $request)
+    {
+        $trainer = Access::trainer($request->user(), false);
+        $data = $request->validate(['plan_id' => 'required|string', 'accept_terms' => 'accepted']);
+        $plan = PlatformPlan::where('is_active', true)->findOrFail($data['plan_id']);
+
+        return DB::transaction(function () use ($trainer, $plan) {
+            $trainer->newQuery()->lockForUpdate()->find($trainer->id);
+            if ($open = PlatformInvoice::where('trainer_id', $trainer->id)->whereIn('status', ['issued', 'submitted'])->first()) {
+                abort_if($open->status === 'submitted', 409, 'A payment is already awaiting review.');
+                $open->update(['status' => 'void']);
+                TrainerSubscription::whereKey($open->subscription_id)->update(['state' => 'cancelled']);
+            }
+            $firstTime = ! PlatformInvoice::where('trainer_id', $trainer->id)->where('status', 'paid')->exists();
+            $amount = $plan->price_minor + ($firstTime ? $plan->onboarding_fee_minor : 0);
+            $sub = TrainerSubscription::create([
+                'trainer_id' => $trainer->id, 'plan_id' => $plan->id,
+                'terms' => $plan->only(['name', 'billing_interval', 'currency', 'price_minor', 'onboarding_fee_minor', 'commission_bps', 'client_limit', 'grace_days']),
+            ]);
+
+            return PlatformInvoice::create([
+                'trainer_id' => $trainer->id, 'subscription_id' => $sub->id, 'number' => Access::number('NX'),
+                'currency' => $plan->currency, 'amount_minor' => $amount,
+            ]);
+        });
+    }
+
+    public function platformProof(Request $request, string $id)
+    {
+        $trainer = Access::trainer($request->user(), false);
+        $invoice = PlatformInvoice::where('trainer_id', $trainer->id)->findOrFail($id);
+        abort_unless($invoice->status === 'issued', 409, 'This invoice is not awaiting payment.');
+        $data = $request->validate(['reference' => 'required|string|max:100', 'proof' => 'required|file|mimes:jpg,jpeg,png,webp,pdf|max:5120']);
+        $invoice->update(['reference' => $data['reference'], 'status' => 'submitted', 'proof_path' => $request->file('proof')->store('proofs/platform', 'local')]);
+
+        return $invoice;
+    }
+
+    // ---- operating workspace ----
+
+    public function dashboard(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $rels = Relationship::where('trainer_id', $t->id);
+        $active = (clone $rels)->where('status', 'active')->pluck('id');
+
+        return [
+            'active_clients' => $active->count(),
+            'requests' => (clone $rels)->where('status', 'requested')->count(),
+            'upcoming' => Appointment::with('relationship.client.user:id,name')->where('trainer_id', $t->id)
+                ->whereIn('status', ['requested', 'confirmed'])->where('ends_at', '>=', now())->orderBy('starts_at')->limit(5)->get(),
+            'todays_workouts' => Workout::whereIn('relationship_id', $active)->whereDate('scheduled_date', now($t->timezone)->toDateString())->count(),
+            'missed_workouts' => Workout::whereIn('relationship_id', $active)->where('status', 'missed')->where('scheduled_date', '>=', now()->subDays(7))->count(),
+            'awaiting_review' => Workout::whereIn('relationship_id', $active)->whereIn('status', ['completed', 'partial'])->whereNull('trainer_review')->count(),
+            'pending_payments' => PaymentProof::where('status', 'submitted')->whereHas('invoice', fn ($q) => $q->whereIn('relationship_id', $active))->count(),
+        ];
+    }
+
+    public function clients(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $status = $request->string('status', 'active')->toString();
+        $q = $request->string('q')->toString();
+
+        return Relationship::with('client.user:id,name,email')->where('trainer_id', $t->id)->where('status', $status)
+            ->when($q !== '', fn ($query) => $query->whereHas('client.user', fn ($u) => $u->where('name', 'like', "%$q%")))
+            ->latest()->paginate(25)->through(fn ($r) => [
+                'id' => $r->id, 'status' => $r->status, 'name' => $r->client->user->name, 'email' => $r->client->user->email,
+                'started_at' => $r->started_at,
+                // Last activity = most recent completed workout.
+                'last_workout_at' => $r->status === 'active' ? Workout::where('relationship_id', $r->id)->max('completed_at') : null,
+            ]);
+    }
+
+    public function client(Request $request, string $id)
+    {
+        $rel = Access::relationship($request->user(), $id, true);
+        $client = $rel->client->load('user:id,name,email');
+        $packages = ClientPackage::where('relationship_id', $rel->id)->latest()->get()
+            ->map(fn ($p) => $p->toArray() + ['remaining' => (int) $p->ledger()->sum('delta')]);
+
+        return [
+            'relationship' => $rel->only(['id', 'status', 'share_nutrition', 'share_progress', 'share_limitations', 'started_at']),
+            'name' => $client->user->name, 'email' => $client->user->email,
+            'preferences' => $client->preferences,
+            'limitations' => $rel->share_limitations ? $client->limitations : null,
+            'workouts' => Workout::with('logs')->where('relationship_id', $rel->id)->orderByDesc('scheduled_date')->limit(40)->get(),
+            'meals' => $rel->share_nutrition ? Meal::where('client_id', $client->id)->orderByDesc('eaten_on')->limit(30)->get() : null,
+            'measurements' => $rel->share_progress ? Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->limit(60)->get() : null,
+            'goals' => $rel->share_progress ? Goal::where('client_id', $client->id)->latest()->get() : null,
+            'checkins' => Checkin::where('relationship_id', $rel->id)->orderByDesc('checked_on')->limit(14)->get(),
+            'notes' => TrainerNote::where('relationship_id', $rel->id)->latest()->get(),
+            'packages' => $packages,
+        ];
+    }
+
+    public function addNote(Request $request, string $id)
+    {
+        $rel = Access::relationship($request->user(), $id, true);
+        $data = $request->validate(['body' => 'required|string|max:3000', 'shared' => 'boolean']);
+
+        return TrainerNote::create($data + ['relationship_id' => $rel->id]);
+    }
+
+    public function decideRequest(Request $request, string $id)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate(['decision' => 'required|in:accept,decline']);
+        $rel = Relationship::where('trainer_id', $t->id)->where('status', 'requested')->findOrFail($id);
+        if ($data['decision'] === 'accept') {
+            ConnectionRules::activate($rel);
+        } else {
+            $rel->update(['status' => 'declined']);
+        }
+        Access::audit($request->user(), "connection.{$data['decision']}", $rel);
+        Access::notify($rel->client->user_id, "Your connection request was {$data['decision']}ed", '/client/connection');
+
+        return $rel;
+    }
+
+    public function invitations(Request $request)
+    {
+        return Invitation::where('trainer_id', Access::trainer($request->user())->id)->latest()->limit(50)->get();
+    }
+
+    public function invite(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate(['email' => 'nullable|email', 'reusable' => 'boolean']);
+        $token = Str::random(48); // only the digest is stored
+        $invite = Invitation::create([
+            'trainer_id' => $t->id, 'token_hash' => hash('sha256', $token), 'email' => isset($data['email']) ? Str::lower($data['email']) : null,
+            'reusable' => empty($data['email']) && ($data['reusable'] ?? false), 'expires_at' => now()->addDays(config('nexis.invite_ttl_days')),
+        ]);
+
+        return ['invitation' => $invite, 'url' => config('nexis.frontend_url')."/invite/$token", 'code' => $t->id];
+    }
+
+    public function revokeInvite(Request $request, string $id)
+    {
+        Invitation::where('trainer_id', Access::trainer($request->user())->id)->findOrFail($id)->update(['revoked_at' => now()]);
+
+        return response()->noContent();
+    }
+
+    // ---- catalog and programs ----
+
+    public function exercises(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $q = $request->string('q')->toString();
+
+        return Exercise::where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))->where('status', 'published')
+            ->when($q !== '', fn ($query) => $query->where('name', 'like', "%$q%"))->orderBy('name')->limit(200)->get();
+    }
+
+    public function saveExercise(Request $request)
+    {
+        $t = Access::trainer($request->user());
+
+        return Exercise::create($request->validate(CatalogRules::exercise()) + ['trainer_id' => $t->id]);
+    }
+
+    public function programs(Request $request)
+    {
+        return Program::where('trainer_id', Access::trainer($request->user())->id)->latest()->get();
+    }
+
+    public function saveProgram(Request $request, ?string $id = null)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000', 'progression' => 'required|in:calendar,sequential',
+            'days' => 'required|array|min:1|max:84',
+            'days.*.title' => 'required|string|max:100', 'days.*.day_offset' => 'required|integer|between:0,365|distinct',
+            'days.*.exercises' => 'required|array|min:1|max:20',
+            'days.*.exercises.*.exercise_id' => 'required|string',
+            'days.*.exercises.*.sets' => 'required|integer|between:1,12',
+            'days.*.exercises.*.reps' => 'nullable|string|max:20',
+            'days.*.exercises.*.load' => 'nullable|numeric|between:0,1000',
+            'days.*.exercises.*.load_unit' => 'nullable|in:kg,lb',
+            'days.*.exercises.*.duration_seconds' => 'nullable|integer|between:1,36000',
+            'days.*.exercises.*.distance_meters' => 'nullable|integer|between:1,500000',
+            'days.*.exercises.*.rest_seconds' => 'nullable|integer|between:0,900',
+            'days.*.exercises.*.notes' => 'nullable|string|max:500',
+        ]);
+
+        // Name, media and tracking type are copied from the catalog, never taken from the request.
+        $ids = collect($data['days'])->pluck('exercises.*.exercise_id')->flatten()->unique();
+        $catalog = Exercise::whereIn('id', $ids)->where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))
+            ->where('status', 'published')->get()->keyBy('id');
+        abort_if($catalog->count() !== $ids->count(), 422, 'A selected exercise is unavailable.');
+        $data['days'] = collect($data['days'])->sortBy('day_offset')->values()->map(function ($day) use ($catalog) {
+            $day['exercises'] = array_map(fn ($e) => $e + $catalog[$e['exercise_id']]->only(['name', 'tracking_type', 'instructions', 'media_url', 'equipment']), $day['exercises']);
+
+            return $day;
+        })->all();
+
+        if ($id) {
+            $program = Program::where('trainer_id', $t->id)->findOrFail($id);
+            $program->update($data + ['version' => $program->version + 1]);
+
+            return $program;
+        }
+
+        return Program::create($data + ['trainer_id' => $t->id]);
+    }
+
+    public function assign(Request $request, string $id)
+    {
+        $t = Access::trainer($request->user());
+        $program = Program::where('trainer_id', $t->id)->findOrFail($id);
+        $data = $request->validate(['relationship_id' => 'required|string', 'start_date' => 'required|date|after_or_equal:yesterday']);
+        $rel = Access::relationship($request->user(), $data['relationship_id'], true);
+
+        return Coaching::assign($program, $rel, Carbon::parse($data['start_date']));
+    }
+
+    public function workoutAction(Request $request, string $id)
+    {
+        $t = Access::trainer($request->user());
+        $workout = Workout::whereHas('assignment')->whereIn('relationship_id', Relationship::where('trainer_id', $t->id)->where('status', 'active')->select('id'))->findOrFail($id);
+        $data = $request->validate(['action' => 'required|in:review,release,cancel,reschedule', 'review' => 'required_if:action,review|nullable|string|max:2000', 'date' => 'required_if:action,reschedule|nullable|date|after_or_equal:today']);
+        $finished = in_array($workout->status, ['completed', 'partial']);
+        abort_if($finished && $data['action'] !== 'review', 409, 'Completed results cannot be changed.');
+        abort_if(! $finished && $data['action'] === 'review', 409, 'Only completed workouts can be reviewed.');
+
+        $workout->update(match ($data['action']) {
+            'review' => ['trainer_review' => $data['review']],
+            'release' => ['released_at' => now(), 'status' => 'scheduled'],
+            'cancel' => ['status' => 'cancelled'],
+            'reschedule' => ['scheduled_date' => $data['date'], 'status' => 'scheduled'],
+        });
+        Access::audit($request->user(), "workout.{$data['action']}", $workout);
+        Access::notify($workout->assignment->relationship_id ? Relationship::find($workout->relationship_id)->client->user_id : 0, "Your trainer updated {$workout->title}", "/client/workouts/{$workout->id}");
+
+        return $workout;
+    }
+
+    // ---- packages, payment methods, availability ----
+
+    public function packages(Request $request)
+    {
+        return Package::where('trainer_id', Access::trainer($request->user())->id)->latest()->get();
+    }
+
+    public function savePackage(Request $request, ?string $id = null)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate([
+            'name' => 'required|string|max:100', 'description' => 'nullable|string|max:2000', 'price_minor' => 'required|integer|min:100',
+            'session_count' => 'required|integer|between:0,1000', 'validity_days' => 'required|integer|between:1,1095', 'is_active' => 'boolean',
+        ]);
+        if ($id) {
+            return tap(Package::where('trainer_id', $t->id)->findOrFail($id))->update($data);
+        }
+
+        return Package::create($data + ['trainer_id' => $t->id]);
+    }
+
+    public function paymentMethods(Request $request)
+    {
+        return PaymentMethod::where('trainer_id', Access::trainer($request->user())->id)->where('is_active', true)->get();
+    }
+
+    public function addPaymentMethod(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate(['label' => 'required|string|max:80', 'instructions' => 'nullable|string|max:1000', 'qr' => 'nullable|image|max:2048']);
+        unset($data['qr']);
+        $method = PaymentMethod::create($data + ['trainer_id' => $t->id, 'qr_path' => $request->file('qr')?->store('qr', 'local')]);
+        Access::audit($request->user(), 'payment_method.added', $method);
+
+        return $method;
+    }
+
+    public function removePaymentMethod(Request $request, string $id)
+    {
+        $method = PaymentMethod::where('trainer_id', Access::trainer($request->user())->id)->findOrFail($id);
+        $method->update(['is_active' => false]);
+        Access::audit($request->user(), 'payment_method.removed', $method);
+
+        return response()->noContent();
+    }
+
+    public function availability(Request $request)
+    {
+        return AvailabilityRule::where('trainer_id', Access::trainer($request->user())->id)->orderBy('weekday')->orderBy('start_time')->get();
+    }
+
+    public function saveAvailability(Request $request)
+    {
+        $t = Access::trainer($request->user());
+        $data = $request->validate([
+            'rules' => 'present|array|max:30', 'rules.*.weekday' => 'required|integer|between:0,6',
+            'rules.*.start_time' => 'required|date_format:H:i', 'rules.*.end_time' => 'required|date_format:H:i|after:rules.*.start_time',
+        ]);
+        DB::transaction(function () use ($t, $data) {
+            AvailabilityRule::where('trainer_id', $t->id)->delete();
+            foreach ($data['rules'] as $rule) {
+                AvailabilityRule::create($rule + ['trainer_id' => $t->id]);
+            }
+        });
+
+        return $this->availability($request);
+    }
+
+    public function payments(Request $request)
+    {
+        $t = Access::trainer($request->user());
+
+        return ClientInvoice::with(['proofs', 'payments', 'relationship.client.user:id,name'])
+            ->whereHas('relationship', fn ($q) => $q->where('trainer_id', $t->id))->latest()->paginate(30);
+    }
+}
