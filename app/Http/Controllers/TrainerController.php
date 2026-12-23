@@ -293,7 +293,12 @@ class TrainerController extends Controller
     {
         $t = Access::trainer($request->user());
         $workout = Workout::whereHas('assignment')->whereIn('relationship_id', Relationship::where('trainer_id', $t->id)->where('status', 'active')->select('id'))->findOrFail($id);
-        $data = $request->validate(['action' => 'required|in:review,release,cancel,reschedule', 'review' => 'required_if:action,review|nullable|string|max:2000', 'date' => 'required_if:action,reschedule|nullable|date|after_or_equal:today']);
+        $data = $request->validate([
+            'action' => 'required|in:review,release,cancel,reschedule,targets', 'review' => 'required_if:action,review|nullable|string|max:2000',
+            'date' => 'required_if:action,reschedule|nullable|date|after_or_equal:today',
+            'exercises' => 'required_if:action,targets|array', 'exercises.*.sets' => 'required|integer|between:1,12',
+            'exercises.*.reps' => 'nullable|string|max:20', 'exercises.*.load' => 'nullable|numeric|between:0,1000',
+        ]);
         $finished = in_array($workout->status, ['completed', 'partial']);
         abort_if($finished && $data['action'] !== 'review', 409, 'Completed results cannot be changed.');
         abort_if(! $finished && $data['action'] === 'review', 409, 'Only completed workouts can be reviewed.');
@@ -303,11 +308,30 @@ class TrainerController extends Controller
             'release' => ['released_at' => now(), 'status' => 'scheduled'],
             'cancel' => ['status' => 'cancelled'],
             'reschedule' => ['scheduled_date' => $data['date'], 'status' => 'scheduled'],
+            'targets' => ['exercises' => $this->retarget($workout, $data['exercises'])],
         });
         Access::audit($request->user(), "workout.{$data['action']}", $workout);
         Access::notify($workout->assignment->relationship_id ? Relationship::find($workout->relationship_id)->client->user_id : 0, "Your trainer updated {$workout->title}", "/client/workouts/{$workout->id}");
 
         return $workout;
+    }
+
+    /** New sets / reps / load per exercise, in order. Sets already logged cannot be removed. */
+    private function retarget(Workout $workout, array $targets): array
+    {
+        abort_unless(count($targets) === count($workout->exercises), 422, 'This workout has changed. Reload and try again.');
+
+        return collect($workout->exercises)->map(function ($exercise, $i) use ($workout, $targets) {
+            $new = $targets[$i];
+            $logged = $workout->logs()->where('exercise_index', $i)->max('set_index');
+            abort_if($logged !== null && $new['sets'] <= $logged, 422, "{$exercise['name']} already has ".($logged + 1).' sets logged.');
+            $reps = $new['reps'] ?? null;
+            $load = $new['load'] ?? null;
+            $changed = $reps !== ($exercise['reps'] ?? null) || $load != ($exercise['load'] ?? null);
+
+            return array_merge($exercise, ['sets' => (int) $new['sets'], 'reps' => $reps, 'load' => $load],
+                $changed ? ['adjusted' => true] : []);
+        })->all();
     }
 
     // ---- packages, payment methods, availability ----

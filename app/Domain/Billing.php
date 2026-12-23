@@ -26,6 +26,7 @@ class Billing
                 return $existing;
             }
             abort_unless($proof->status === 'submitted', 409, 'This proof has already been reviewed.');
+            abort_if(in_array($invoice->status, ['void', 'refunded', 'part_refunded']), 409, 'This invoice is closed. Ask the client to choose the package again.');
             abort_if($amountMinor > $invoice->amount_minor - $invoice->paid_minor, 422, 'Amount exceeds the outstanding balance.');
 
             $payment = Payment::create([
@@ -100,7 +101,7 @@ class Billing
 
             $sub = TrainerSubscription::findOrFail($invoice->subscription_id);
             // Renewal starts when the current paid period ends.
-            $currentEnd = TrainerSubscription::where('trainer_id', $sub->trainer_id)->where('state', 'active')->max('ends_at');
+            $currentEnd = TrainerSubscription::where('trainer_id', $sub->trainer_id)->whereIn('state', ['active', 'trial'])->max('ends_at');
             $start = $currentEnd && now()->lt($currentEnd) ? \Illuminate\Support\Carbon::parse($currentEnd) : now();
             $sub->update([
                 'state' => 'active', 'starts_at' => $start,

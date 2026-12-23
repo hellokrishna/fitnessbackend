@@ -7,8 +7,10 @@ use App\Domain\Billing;
 use App\Domain\Entitlements\FeatureEvaluator;
 use App\Models\Appointment;
 use App\Models\AvailabilityRule;
+use App\Models\ChatBlock;
 use App\Models\Meal;
 use App\Models\Message;
+use App\Models\MessageAttachment;
 use App\Models\PaymentMethod;
 use App\Models\PaymentProof;
 use App\Models\Relationship;
@@ -34,12 +36,16 @@ class SharedController extends Controller
     public function threads(Request $request)
     {
         $user = $request->user();
+        $ids = $this->relationshipIds($request);
+        $blocks = ChatBlock::whereIn('relationship_id', $ids)->get()->groupBy('relationship_id');
 
-        return Relationship::with(['client.user:id,name', 'trainer:id,display_name'])->whereIn('id', $this->relationshipIds($request))->get()
+        return Relationship::with(['client.user:id,name', 'trainer:id,display_name'])->whereIn('id', $ids)->get()
             ->map(fn ($r) => [
                 'id' => $r->id, 'status' => $r->status,
                 'name' => $user->role === 'trainer' ? $r->client->user->name : $r->trainer->display_name,
                 'unread' => Message::where('relationship_id', $r->id)->where('sender_id', '!=', $user->id)->whereNull('read_at')->count(),
+                'blocked' => $blocks->has($r->id),
+                'blocked_by_me' => (bool) $blocks->get($r->id)?->contains('blocker_id', $user->id),
             ]);
     }
 
@@ -48,18 +54,27 @@ class SharedController extends Controller
         $rel = Access::relationship($request->user(), $id);
         Message::where('relationship_id', $rel->id)->where('sender_id', '!=', $request->user()->id)->whereNull('read_at')->update(['read_at' => now()]);
 
-        return Message::where('relationship_id', $rel->id)->orderByDesc('id')->limit(100)->get()->reverse()->values();
+        $messages = Message::where('relationship_id', $rel->id)->orderByDesc('id')->limit(100)->get()->reverse()->values();
+        $attachments = MessageAttachment::whereIn('message_id', $messages->pluck('id'))->get()->keyBy('message_id');
+
+        return $messages->map(fn ($m) => $m->toArray() + ['attachment' => $attachments->get($m->id)?->toArray()]);
     }
 
     public function send(Request $request, string $id)
     {
         $rel = Access::relationship($request->user(), $id, true);
+        ChatController::assertNotBlocked($rel);
         $data = $request->validate(['body' => 'required|string|max:4000', 'client_key' => 'required|string|max:64']);
 
-        return Message::firstOrCreate(
+        $message = Message::firstOrCreate(
             ['sender_id' => $request->user()->id, 'client_key' => $data['client_key']],
             ['relationship_id' => $rel->id, 'body' => $data['body']],
         );
+        if ($message->wasRecentlyCreated) {
+            ChatController::notifyMessage($rel, $request->user());
+        }
+
+        return $message;
     }
 
     // ---- appointments and attendance ----

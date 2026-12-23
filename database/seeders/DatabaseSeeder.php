@@ -31,8 +31,9 @@ class DatabaseSeeder extends Seeder
                 $feature = Feature::firstOrNew(['key' => $key]);
                 $feature->fill(['category' => $category, 'released' => in_array($key, $released),
                     'label' => ucfirst(str_replace('_', ' ', explode('.', $key)[1]))]);
-                if (! $feature->exists) {
-                    $feature->default_enabled = in_array($key, $released);
+                // Newly released features start on; AI is opt-in by plan or per-trainer override.
+                if (! $feature->exists || ($feature->released && ! $feature->getOriginal('released'))) {
+                    $feature->default_enabled = $feature->released && $category !== 'AI';
                 }
                 $feature->save();
             }

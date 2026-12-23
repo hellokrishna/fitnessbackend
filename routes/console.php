@@ -23,3 +23,13 @@ Artisan::command('nexis:admin {email} {name=Administrator}', function (string $e
 Artisan::command('nexis:mark-missed', fn () => $this->info(Coaching::markMissed().' workouts marked missed'))->purpose('Mark overdue calendar workouts as missed');
 
 Schedule::command('nexis:mark-missed')->hourly()->withoutOverlapping();
+
+Artisan::command('nexis:billing-lifecycle', function () {
+    foreach (\App\Domain\Lifecycle::run() as $step => $count) {
+        $this->info("$step: $count");
+    }
+})->purpose('Issue renewal invoices, sync subscription states and send expiry reminders');
+
+Schedule::command('nexis:billing-lifecycle')->hourly()->withoutOverlapping();
+
+Schedule::command('ai:send-reminders')->everyFifteenMinutes()->withoutOverlapping();

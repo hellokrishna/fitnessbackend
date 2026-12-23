@@ -148,7 +148,8 @@ class ClientController extends Controller
             'has_program' => $workouts->isNotEmpty(),
             'appointment' => Appointment::whereIn('relationship_id', $relIds)->whereIn('status', ['requested', 'confirmed'])
                 ->where('ends_at', '>=', now())->orderBy('starts_at')->first(),
-            'meals_today' => Meal::where('client_id', $client->id)->whereDate('eaten_on', $today)->get(),
+            'meals_today' => Meal::where('client_id', $client->id)->whereDate('eaten_on', $today)->oldest()->get(),
+            'needs_setup' => ! Measurement::where('client_id', $client->id)->exists() && ! Goal::where('client_id', $client->id)->exists(),
             'notes' => TrainerNote::whereIn('relationship_id', $relIds)->where('shared', true)->latest()->limit(3)->get(),
         ];
     }
@@ -200,9 +201,12 @@ class ClientController extends Controller
             'load' => 'nullable|numeric|between:0,1000', 'load_unit' => 'required_with:load|nullable|in:kg,lb',
             'duration_seconds' => [$need('time'), 'nullable', 'integer', 'between:0,86400'],
             'distance_meters' => [$need('distance'), 'nullable', 'integer', 'between:0,500000'],
+            'performed_at' => 'nullable|date',
         ]);
         $expected = $data['expected_version'] ?? null;
         unset($data['expected_version']);
+        // The device's clock is kept for sets logged offline, but never a time in the future.
+        $data['performed_at'] = min(now(), isset($data['performed_at']) ? \Illuminate\Support\Carbon::parse($data['performed_at'])->setTimezone(config('app.timezone')) : now());
 
         return DB::transaction(function () use ($workout, $exercise, $set, $data, $expected) {
             $key = ['workout_id' => $workout->id, 'exercise_index' => $exercise, 'set_index' => $set];
@@ -211,10 +215,11 @@ class ClientController extends Controller
                 return $log; // retried request
             }
             abort_if($log && $expected !== $log->version, 409, 'This set was changed elsewhere. Reload before saving.');
-            $workout->update(['status' => 'in_progress']);
+            $workout->update(['status' => 'in_progress', 'started_at' => $workout->started_at ?? $data['performed_at']]);
             if (! $log) {
                 return SetLog::create($key + $data);
             }
+            unset($data['performed_at']); // a correction keeps the original time
             $log->update($data + ['version' => $log->version + 1]);
 
             return $log;
@@ -379,7 +384,7 @@ class ClientController extends Controller
     {
         $client = Access::client($request->user());
         $invoice = ClientInvoice::whereHas('relationship', fn ($q) => $q->where('client_id', $client->id)->where('status', 'active'))->findOrFail($id);
-        abort_if($invoice->status === 'paid', 409, 'This invoice is already paid.');
+        abort_unless(in_array($invoice->status, ['issued', 'partially_paid']), 409, 'This invoice is not open for payment.');
         abort_if(PaymentProof::where('invoice_id', $invoice->id)->where('status', 'submitted')->exists(), 409, 'A proof is already awaiting review.');
         $data = $request->validate([
             'amount_minor' => 'required|integer|min:1|max:'.($invoice->amount_minor - $invoice->paid_minor),

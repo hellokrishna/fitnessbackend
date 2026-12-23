@@ -16,6 +16,10 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         $middleware->statefulApi(); // same-site session cookie + CSRF for the web app
         $middleware->alias(['role' => Role::class]);
+        $middleware->appendToGroup('api', \App\Http\Middleware\ScanUploads::class); // blocks unsafe file types, optional ClamAV
+    })
+    ->withSchedule(function (\Illuminate\Console\Scheduling\Schedule $schedule): void {
+        $schedule->command('nexis:deliver-notices')->everyMinute()->withoutOverlapping(); // retries and quiet-hour releases
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

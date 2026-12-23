@@ -54,6 +54,8 @@ return [
 
     'url' => env('APP_URL', 'http://localhost'),
 
+    'trusted_proxies' => array_filter(explode(',', (string) env('TRUSTED_PROXIES', '127.0.0.1'))),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

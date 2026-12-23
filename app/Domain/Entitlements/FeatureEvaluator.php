@@ -35,7 +35,8 @@ class FeatureEvaluator
             return $result(false, 'global_disabled', 'global');
         }
         // A module that needs an external provider stays off until that provider is configured.
-        $needs = config("providers.requires.$key");
+        // Keys contain dots, so index the array: config("providers.requires.ai.x") would look for nested arrays.
+        $needs = config('providers.requires')[$key] ?? null;
         if ($needs && ! config($needs)) {
             return $result(false, 'provider_not_configured', 'provider');
         }

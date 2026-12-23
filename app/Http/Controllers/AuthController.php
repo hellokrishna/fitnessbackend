@@ -3,9 +3,13 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Account\Legal;
+use App\Domain\Account\Totp;
 use App\Domain\Entitlements\FeatureEvaluator;
+use App\Models\AccountSecurity;
 use App\Models\ClientProfile;
 use App\Models\Notice;
+use App\Models\PushSubscription;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\User;
@@ -43,6 +47,9 @@ class AuthController extends Controller
             } else {
                 ClientProfile::create(['user_id' => $user->id]);
             }
+            AccountSecurity::create([
+                'user_id' => $user->id, 'terms_version' => Legal::document('terms')['version'], 'privacy_version' => Legal::document('privacy')['version'],
+            ]);
 
             return $user;
         });
@@ -62,45 +69,66 @@ class AuthController extends Controller
             throw ValidationException::withMessages(['email' => 'These credentials do not match an active account.']);
         }
 
-        // Super Admin sign-in always needs a second factor.
-        if ($user->role === 'super_admin') {
-            $challenge = Str::random(40);
-            $code = (string) random_int(100000, 999999);
-            Cache::put("mfa:$challenge", ['user' => $user->id, 'hash' => Hash::make($code), 'tries' => 0], now()->addMinutes(10));
-            Mail::raw("Your Nexis admin sign-in code is $code. It expires in 10 minutes.", fn ($m) => $m->to($user->email)->subject('Nexis sign-in code'));
+        return response()->json($this->completeLogin($request, $user));
+    }
 
-            return response()->json(['mfa_required' => true, 'challenge' => $challenge]);
+    /**
+     * The single way into a session after the first factor (password, Google or phone code).
+     * Super Admins and anyone with an authenticator enrolled must pass a second factor first.
+     */
+    public function completeLogin(Request $request, User $user): array
+    {
+        abort_if(in_array($user->status, ['suspended', 'closed']), 403, 'This account is not active.');
+        $totp = Totp::enabled($user->id);
+        if (! $totp && $user->role !== 'super_admin') {
+            return $this->signIn($request, $user);
         }
 
-        return $this->signIn($request, $user);
+        $challenge = Str::random(40);
+        $entry = ['user' => $user->id, 'method' => $totp ? 'totp' : 'email', 'tries' => 0];
+        if (! $totp) {
+            $code = (string) random_int(100000, 999999);
+            $entry['hash'] = Hash::make($code);
+            Mail::raw("Your Nexis admin sign-in code is $code. It expires in 10 minutes.", fn ($m) => $m->to($user->email)->subject('Nexis sign-in code'));
+        }
+        Cache::put("mfa:$challenge", $entry, now()->addMinutes(10));
+
+        return ['mfa_required' => true, 'challenge' => $challenge, 'method' => $entry['method']];
     }
 
     public function mfa(Request $request)
     {
-        $data = $request->validate(['challenge' => 'required|string', 'code' => 'required|digits:6']);
+        $data = $request->validate(['challenge' => 'required|string|max:64', 'code' => 'required|string|max:20']);
         $key = "mfa:{$data['challenge']}";
         $entry = Cache::get($key);
         abort_unless($entry && $entry['tries'] < 5, 422, 'The code has expired. Sign in again.');
-        if (! Hash::check($data['code'], $entry['hash'])) {
+        $valid = $entry['method'] === 'totp'
+            ? DB::transaction(fn () => Totp::consume($entry['user'], $data['code']))
+            : Hash::check($data['code'], $entry['hash']);
+        if (! $valid) {
             $entry['tries']++;
             Cache::put($key, $entry, now()->addMinutes(10));
             abort(422, 'Incorrect code.');
         }
         Cache::forget($key);
+        $user = User::findOrFail($entry['user']);
+        abort_if(in_array($user->status, ['suspended', 'closed']), 403, 'This account is not active.');
 
-        return $this->signIn($request, User::findOrFail($entry['user']));
+        return response()->json($this->signIn($request, $user));
     }
 
-    private function signIn(Request $request, User $user)
+    private function signIn(Request $request, User $user): array
     {
         Auth::guard('web')->login($user);
         $request->session()->regenerate();
 
-        return response()->json($this->payload($user));
+        return $this->payload($user);
     }
 
     public function logout(Request $request)
     {
+        // Push notifications for this account must stop on a device once it signs out.
+        PushSubscription::where('session_hash', hash('sha256', $request->session()->getId()))->delete();
         Auth::guard('web')->logout();
         $request->session()->invalidate();
         $request->session()->regenerateToken();
@@ -147,6 +175,8 @@ class AuthController extends Controller
         $status = Password::reset($data, function (User $user, string $password) {
             $user->forceFill(['password' => $password, 'remember_token' => Str::random(60)])->save();
             DB::table('sessions')->where('user_id', $user->id)->delete();
+            AccountSecurity::of($user->id)->update(['password_set' => true]);
+            Access::notify($user->id, 'Your password was changed', null, essential: true);
         });
         abort_unless($status === Password::PASSWORD_RESET, 422, 'This reset link is invalid or expired.');
 

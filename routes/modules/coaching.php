@@ -1,0 +1,76 @@
+<?php
+
+use App\Http\Controllers\Coaching\GuidanceController;
+use App\Http\Controllers\Coaching\HabitController;
+use App\Http\Controllers\Coaching\HealthController;
+use App\Http\Controllers\Coaching\MachineController;
+use App\Http\Controllers\Coaching\PhotoController;
+use App\Http\Controllers\Coaching\ScheduleController;
+use App\Http\Controllers\Coaching\TrainingController;
+use Illuminate\Support\Facades\Route;
+
+// Required inside the /v1 group.
+Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
+    Route::middleware('role:super_admin')->prefix('admin')->group(function () {
+        Route::get('machines', [MachineController::class, 'index']);
+        Route::post('machines/{id?}', [MachineController::class, 'save']);
+        Route::post('import/{type}/preview', [MachineController::class, 'preview'])->whereIn('type', ['exercises', 'foods']);
+        Route::post('import/{type}', [MachineController::class, 'import'])->whereIn('type', ['exercises', 'foods']);
+    });
+
+    Route::middleware('role:trainer')->prefix('trainer')->group(function () {
+        Route::get('clients/{id}/habits', [HabitController::class, 'trainerIndex']);
+        Route::post('clients/{id}/habits', [HabitController::class, 'store']);
+        Route::post('habits/{id}', [HabitController::class, 'update']);
+        Route::get('clients/{id}/photos', [PhotoController::class, 'trainerIndex']);
+        Route::get('clients/{id}/meal-photos', [PhotoController::class, 'trainerMealPhotos']);
+        Route::get('clients/{id}/health', [HealthController::class, 'trainerIndex']);
+        Route::get('clients/{id}/analytics', [TrainingController::class, 'trainerAnalytics']);
+        Route::get('clients/{id}/assignments', [TrainingController::class, 'assignments']);
+        Route::post('assignments/{id}', [TrainingController::class, 'assignmentAction']);
+        Route::post('builder/programs/{id?}', [TrainingController::class, 'saveProgram']);
+        Route::post('programs/{id}/clone', [TrainingController::class, 'cloneProgram']);
+        Route::get('machines', [MachineController::class, 'trainerIndex']);
+        Route::get('meal-templates', [GuidanceController::class, 'index']);
+        Route::post('meal-templates/{id?}', [GuidanceController::class, 'save']);
+        Route::post('meal-templates/{id}/assign', [GuidanceController::class, 'assign']);
+        Route::delete('meal-templates/{id}', [GuidanceController::class, 'destroy']);
+        Route::delete('meal-guidance/{id}', [GuidanceController::class, 'unassign']);
+        Route::get('series', [ScheduleController::class, 'series']);
+        Route::post('series', [ScheduleController::class, 'createSeries']);
+        Route::get('leave', [ScheduleController::class, 'leave']);
+        Route::post('leave', [ScheduleController::class, 'addLeave']);
+        Route::delete('leave/{id}', [ScheduleController::class, 'deleteLeave']);
+        Route::get('checkins', [ScheduleController::class, 'pendingCheckins']);
+        Route::post('checkins/{id}', [ScheduleController::class, 'decideCheckin']);
+    });
+
+    Route::middleware('role:client')->prefix('client')->group(function () {
+        Route::get('habits', [HabitController::class, 'index']);
+        Route::post('habits/{id}/log', [HabitController::class, 'log']);
+        Route::get('photos', [PhotoController::class, 'index']);
+        Route::post('photos', [PhotoController::class, 'store']);
+        Route::post('photos/revoke-all', [PhotoController::class, 'revokeAll']);
+        Route::post('photos/{id}/share', [PhotoController::class, 'share']);
+        Route::delete('photos/{id}', [PhotoController::class, 'destroy']);
+        Route::get('meal-photos', [PhotoController::class, 'mealPhotos']);
+        Route::post('meals/{id}/photos', [PhotoController::class, 'addMealPhoto']);
+        Route::delete('meal-photos/{id}', [PhotoController::class, 'deleteMealPhoto']);
+        Route::delete('meals/{id}/with-photos', [PhotoController::class, 'deleteMeal']);
+        Route::get('meal-guidance', [GuidanceController::class, 'clientIndex']);
+        Route::post('meal-guidance/{id}/acknowledge', [GuidanceController::class, 'acknowledge']);
+        Route::get('health', [HealthController::class, 'index']);
+        Route::post('health/{id?}', [HealthController::class, 'save']);
+        Route::delete('health/{id}', [HealthController::class, 'destroy']);
+        Route::get('analytics', [TrainingController::class, 'clientAnalytics']);
+        Route::get('sessions', [ScheduleController::class, 'clientSessions']);
+        Route::post('appointments/{id}/checkin', [ScheduleController::class, 'checkIn']);
+    });
+
+    Route::middleware('role:trainer,client')->group(function () {
+        Route::get('photos/{id}/file', [PhotoController::class, 'file']);
+        Route::get('meal-photos/{id}/file', [PhotoController::class, 'mealFile']);
+        Route::get('health/{id}/file', [HealthController::class, 'file']);
+        Route::post('appointment-series/{id}/cancel', [ScheduleController::class, 'cancelSeries']);
+    });
+});

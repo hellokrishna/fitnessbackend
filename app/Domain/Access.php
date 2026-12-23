@@ -2,6 +2,7 @@
 
 namespace App\Domain;
 
+use App\Domain\Account\Notifier;
 use App\Models\AuditEvent;
 use App\Models\ClientProfile;
 use App\Models\Notice;
@@ -9,6 +10,7 @@ use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\TrainerSubscription;
 use App\Models\User;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 /** Tenancy rules: scope is always derived from the signed-in user, never from posted owner IDs. */
@@ -77,9 +79,17 @@ class Access
         ]);
     }
 
-    public static function notify(int $userId, string $title, ?string $link = null): void
+    /** In-app notice, then fan-out to email, push and SMS once the surrounding transaction has committed. */
+    public static function notify(int $userId, string $title, ?string $link = null, bool $essential = false): void
     {
-        Notice::create(['user_id' => $userId, 'title' => $title, 'link' => $link]);
+        $notice = Notice::create(['user_id' => $userId, 'title' => $title, 'link' => $link]);
+        DB::afterCommit(function () use ($notice, $essential) {
+            try {
+                app(Notifier::class)->dispatch($notice, $essential);
+            } catch (\Throwable $e) {
+                report($e); // a delivery problem must never undo the action that caused the notice
+            }
+        });
     }
 
     public static function number(string $prefix): string

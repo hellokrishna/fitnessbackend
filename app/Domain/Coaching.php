@@ -18,7 +18,7 @@ class Coaching
     {
         return DB::transaction(function () use ($program, $rel, $start) {
             $existing = Assignment::where('relationship_id', $rel->id)->where('program_id', $program->id)
-                ->where('program_version', $program->version)->whereDate('start_date', $start)->where('status', 'active')->first();
+                ->where('program_version', $program->version)->whereDate('start_date', $start)->whereIn('status', ['active', 'paused'])->first();
             if ($existing) {
                 return $existing; // repeated submit
             }
@@ -36,6 +36,36 @@ class Coaching
             Access::notify($rel->client->user_id, "New program published: {$program->name}", '/client/today');
 
             return $assignment;
+        });
+    }
+
+    /**
+     * Pause, resume or cancel. Logged results are never touched. Resuming moves the sessions that
+     * were still ahead by the length of the pause, so they are not instantly counted as missed.
+     */
+    public static function changeAssignment(Assignment $assignment, string $action, string $timezone): void
+    {
+        DB::transaction(function () use ($assignment, $action, $timezone) {
+            $current = Assignment::lockForUpdate()->findOrFail($assignment->id);
+            $allowed = ['active' => ['pause', 'cancel'], 'paused' => ['resume', 'cancel']];
+            abort_unless(in_array($action, $allowed[$current->status] ?? [], true), 409, 'That change is not allowed for this program.');
+
+            if ($action === 'pause') {
+                $assignment->update(['status' => 'paused', 'paused_at' => now()]);
+            } elseif ($action === 'cancel') {
+                $assignment->update(['status' => 'cancelled', 'paused_at' => null]);
+                Workout::where('assignment_id', $assignment->id)->whereIn('status', ['scheduled', 'in_progress'])->update(['status' => 'cancelled']);
+            } else {
+                $pausedOn = Carbon::parse($current->paused_at)->setTimezone($timezone)->startOfDay();
+                $days = (int) $pausedOn->diffInDays(Carbon::now($timezone)->startOfDay());
+                if ($days > 0) {
+                    foreach (Workout::where('assignment_id', $assignment->id)->where('status', 'scheduled')
+                        ->whereDate('scheduled_date', '>=', $pausedOn->toDateString())->get() as $workout) {
+                        $workout->update(['scheduled_date' => $workout->scheduled_date->copy()->addDays($days)]);
+                    }
+                }
+                $assignment->update(['status' => 'active', 'paused_at' => null]);
+            }
         });
     }
 

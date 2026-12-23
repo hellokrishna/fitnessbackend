@@ -168,7 +168,7 @@ class AcceptanceTest extends TestCase
         Feature::where('key', 'client.checkins')->update(['global_enabled' => false]);
         $this->assertSame('global_disabled', app(FeatureEvaluator::class)->decide($b->trainer->fresh(), 'client.checkins')['reason_code']);
         $this->as($clientA)->postJson('/api/v1/client/checkins', ['energy' => 3])->assertForbidden();
-        $this->assertSame('not_released', app(FeatureEvaluator::class)->decide($a->trainer->fresh(), 'ai.food_recognition')['reason_code']);
+        $this->assertSame('provider_not_configured', app(FeatureEvaluator::class)->decide($a->trainer->fresh(), 'ai.food_recognition')['reason_code']);
     }
 
     public function test_revoked_consent_hides_data_and_ending_blocks_trainer(): void

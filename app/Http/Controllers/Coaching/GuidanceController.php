@@ -1,0 +1,114 @@
+<?php
+
+namespace App\Http\Controllers\Coaching;
+
+use App\Domain\Access;
+use App\Domain\CoachingScope;
+use App\Domain\Entitlements\FeatureEvaluator;
+use App\Http\Controllers\Controller;
+use App\Models\Food;
+use App\Models\MealTemplate;
+use App\Models\MealTemplateAssignment;
+use App\Models\Relationship;
+use App\Models\TrainerProfile;
+use Illuminate\Http\Request;
+
+/** Trainer meal guidance templates. Assigned copies are snapshots, so later edits never rewrite what a client was given. */
+class GuidanceController extends Controller
+{
+    private const KEY = 'nutrition.meal_templates';
+
+    private function trainer(Request $request): TrainerProfile
+    {
+        $trainer = Access::trainer($request->user());
+        app(FeatureEvaluator::class)->require($trainer, self::KEY);
+
+        return $trainer;
+    }
+
+    public function index(Request $request)
+    {
+        $trainer = $this->trainer($request);
+
+        return [
+            'templates' => MealTemplate::where('trainer_id', $trainer->id)->orderBy('name')->get(),
+            'foods' => Food::whereNull('owner_user_id')->where('status', 'published')->orderBy('name')->limit(500)->get(['id', 'name', 'serving_label']),
+            'assignments' => MealTemplateAssignment::where('status', 'active')
+                ->whereIn('relationship_id', Relationship::where('trainer_id', $trainer->id)->where('status', 'active')->select('id'))->latest()->get(),
+        ];
+    }
+
+    public function save(Request $request, ?string $id = null)
+    {
+        $trainer = $this->trainer($request);
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000',
+            'sections' => 'required|array|min:1|max:12',
+            'sections.*.title' => 'required|string|max:80', 'sections.*.guidance' => 'required|string|max:1500',
+            'sections.*.food_ids' => 'nullable|array|max:15', 'sections.*.food_ids.*' => 'string',
+        ]);
+        $ids = collect($data['sections'])->pluck('food_ids')->flatten()->filter()->unique();
+        $foods = Food::whereIn('id', $ids)->whereNull('owner_user_id')->where('status', 'published')->get()->keyBy('id');
+        abort_if($foods->count() !== $ids->count(), 422, 'A selected food is unavailable.');
+        $data['sections'] = array_map(function ($section) use ($foods) {
+            $section['food_ids'] = array_values($section['food_ids'] ?? []);
+            $section['foods'] = array_map(fn ($f) => $foods[$f]->name.' ('.$foods[$f]->serving_label.')', $section['food_ids']);
+
+            return $section;
+        }, array_values($data['sections']));
+
+        if ($id) {
+            return tap(MealTemplate::where('trainer_id', $trainer->id)->findOrFail($id))->update($data);
+        }
+
+        return MealTemplate::create($data + ['trainer_id' => $trainer->id]);
+    }
+
+    public function destroy(Request $request, string $id)
+    {
+        // Already-assigned snapshots stay with the client.
+        MealTemplate::where('trainer_id', $this->trainer($request)->id)->findOrFail($id)->delete();
+
+        return response()->noContent();
+    }
+
+    public function assign(Request $request, string $id)
+    {
+        $template = MealTemplate::where('trainer_id', $this->trainer($request)->id)->findOrFail($id);
+        $data = $request->validate(['relationship_id' => 'required|string', 'note' => 'nullable|string|max:500']);
+        $rel = CoachingScope::trainerClient($request->user(), $data['relationship_id'], self::KEY);
+        $assignment = MealTemplateAssignment::updateOrCreate(
+            ['relationship_id' => $rel->id, 'meal_template_id' => $template->id, 'status' => 'active'],
+            ['snapshot' => $template->only(['name', 'description', 'sections']), 'note' => $data['note'] ?? null, 'acknowledged_at' => null],
+        );
+        Access::audit($request->user(), 'meal_guidance.assigned', $assignment);
+        Access::notify($rel->client->user_id, "Meal guidance from your trainer: {$template->name}", '/client/nutrition');
+
+        return $assignment;
+    }
+
+    public function unassign(Request $request, string $id)
+    {
+        $trainer = $this->trainer($request);
+        MealTemplateAssignment::whereIn('relationship_id', Relationship::where('trainer_id', $trainer->id)->where('status', 'active')->select('id'))
+            ->findOrFail($id)->update(['status' => 'removed']);
+
+        return response()->noContent();
+    }
+
+    public function clientIndex(Request $request)
+    {
+        $rel = CoachingScope::clientFeature($request->user(), self::KEY);
+
+        return MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->latest()->get();
+    }
+
+    public function acknowledge(Request $request, string $id)
+    {
+        $rel = CoachingScope::clientFeature($request->user(), self::KEY);
+        $assignment = MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->findOrFail($id);
+        $assignment->update(['acknowledged_at' => $assignment->acknowledged_at ?? now()]);
+
+        return $assignment;
+    }
+}
