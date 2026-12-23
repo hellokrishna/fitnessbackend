@@ -122,6 +122,7 @@ Route::prefix('v1')->group(function () {
             Route::post('checkins', [ClientController::class, 'checkin']);
             Route::get('billing', [ClientController::class, 'billing']);
             Route::get('referral', [GrowthController::class, 'referralLink']);
+            Route::post('referral/email', [GrowthController::class, 'emailFriends'])->middleware('throttle:5,10');
             Route::post('packages/{id}', [ClientController::class, 'choosePackage']);
             Route::post('invoices/{id}/proof', [ClientController::class, 'submitProof']);
             Route::post('invoices/{id}/cancel', [ClientController::class, 'cancelInvoice']);

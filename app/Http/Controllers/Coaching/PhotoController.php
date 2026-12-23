@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Coaching;
 use App\Domain\Access;
 use App\Domain\CoachingScope;
 use App\Http\Controllers\Controller;
+use App\Models\ClientProfile;
 use App\Models\Meal;
 use App\Models\MealPhoto;
 use App\Models\ProgressPhoto;
@@ -41,7 +42,8 @@ class PhotoController extends Controller
 
         // Listing, revoking and deleting stay available even if the feature is later switched off.
         return [
-            'can_add' => (bool) ($rel && CoachingScope::enabled($rel->trainer, self::PROGRESS)),
+            // Private photos need no trainer; only sharing depends on the connection and its features.
+            'can_share' => (bool) ($rel && CoachingScope::enabled($rel->trainer, self::PROGRESS)),
             'trainer_name' => $rel?->trainer->display_name,
             'progress_shared' => (bool) $rel?->share_progress,
             'photos' => ProgressPhoto::where('client_id', $client->id)->orderByDesc('taken_on')->orderByDesc('id')->get()
@@ -52,18 +54,27 @@ class PhotoController extends Controller
     public function store(Request $request)
     {
         $client = Access::client($request->user());
-        $rel = CoachingScope::clientFeature($request->user(), self::PROGRESS);
         $data = $request->validate([
             'photo' => self::IMAGE, 'angle' => 'required|in:front,side,back,other',
             'taken_on' => 'required|date|before_or_equal:tomorrow', 'caption' => 'nullable|string|max:200', 'share' => 'boolean',
         ]);
         $share = (bool) ($data['share'] ?? false); // private unless the client opts in
+        $rel = $share ? CoachingScope::clientFeature($request->user(), self::PROGRESS) : CoachingScope::activeRelationship($request->user());
         unset($data['photo'], $data['share']);
-        $photo = ProgressPhoto::create($data + [
-            'client_id' => $client->id, 'path' => $request->file('photo')->store("progress/{$client->id}", 'local'),
-            'shared_relationship_id' => $share ? $rel->id : null, 'shared_at' => $share ? now() : null,
-        ]);
-        Access::audit($request->user(), 'progress_photo.added', $photo, ['shared' => $share]);
+        $path = $request->file('photo')->store("progress/{$client->id}", 'local');
+        // A day holds one photo: a new one for the same date replaces it. The lock stops two uploads both being kept.
+        [$photo, $replaced] = DB::transaction(function () use ($client, $data, $path, $share, $rel) {
+            ClientProfile::whereKey($client->id)->lockForUpdate()->first();
+            $old = ProgressPhoto::where('client_id', $client->id)->whereDate('taken_on', $data['taken_on'])->get();
+            $old->each->delete();
+
+            return [ProgressPhoto::create($data + [
+                'client_id' => $client->id, 'path' => $path,
+                'shared_relationship_id' => $share ? $rel->id : null, 'shared_at' => $share ? now() : null,
+            ]), $old];
+        });
+        $replaced->each(fn ($p) => Storage::disk('local')->delete($p->path));
+        Access::audit($request->user(), 'progress_photo.added', $photo, ['shared' => $share, 'replaced' => $replaced->count()]);
 
         return response()->json($this->present($photo, $rel), 201);
     }

@@ -13,6 +13,7 @@ use App\Models\TrainerProfile;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
@@ -20,6 +21,10 @@ use Illuminate\Validation\Rule;
 class GrowthController extends Controller
 {
     private const MAX_EMAILS = 20;
+
+    private const MAX_FRIENDS = 10;
+
+    private const FRIENDS_PER_DAY = 30;
 
     // ---- trainer ----
 
@@ -124,16 +129,60 @@ class GrowthController extends Controller
     {
         $client = Access::client($request->user());
         $rel = Relationship::with('trainer')->where('client_id', $client->id)->where('status', 'active')->first();
+        // Without a trainer there is nobody to refer to, so friends are simply invited to sign up.
         if (! $rel) {
-            return ['url' => null];
+            return ['url' => self::signupLink(), 'trainer_name' => null, 'percent' => 0, 'joined' => 0, 'email_ready' => self::canEmail()];
         }
 
         return [
+            'email_ready' => self::canEmail(),
             'url' => self::link($this->code($rel, 'referral_code')),
             'trainer_name' => $rel->trainer->display_name,
             'percent' => (int) $rel->trainer->referral_percent,
             'joined' => Relationship::where('referred_by', $rel->id)->count(),
         ];
+    }
+
+    /** A client emails friends the joining link. Addresses are not kept, and nothing says whether one is registered. */
+    public function emailFriends(Request $request)
+    {
+        $user = $request->user();
+        $client = Access::client($user);
+        $data = $request->validate([
+            'emails' => 'required|array|min:1|max:'.self::MAX_FRIENDS, 'emails.*' => 'required|email|max:190',
+            // No links in the note: this mail leaves from the platform's own address.
+            'message' => ['nullable', 'string', 'max:300', 'not_regex:~://|www\.~i'],
+        ], ['emails.*.email' => 'Check the email addresses.', 'message.not_regex' => 'Remove the web address from your note.']);
+        abort_unless($user->email_verified_at, 403, 'Verify your own email address first, then invite friends.');
+        abort_unless(self::canEmail(), 503, 'No email provider is configured, so email cannot be sent.');
+
+        $emails = collect($data['emails'])->map(fn ($e) => Str::lower($e))->unique()->values();
+        $key = "friend-invites:{$user->id}";
+        abort_if(RateLimiter::remaining($key, self::FRIENDS_PER_DAY) < $emails->count(), 429,
+            'You can invite up to '.self::FRIENDS_PER_DAY.' friends a day. Try again tomorrow.');
+
+        $rel = Relationship::with('trainer')->where('client_id', $client->id)->where('status', 'active')->first();
+        $link = $rel ? self::link($this->code($rel, 'referral_code')) : self::signupLink();
+        $intro = $rel ? "{$user->name} invited you to train with {$rel->trainer->display_name} on Nexis." : "{$user->name} invited you to join Nexis.";
+        $percent = (int) ($rel?->trainer->referral_percent ?? 0);
+        $offer = $percent > 0 ? "\n\nJoin with this link to get {$percent}% off your first package." : '';
+        $note = empty($data['message']) ? '' : "\n\n{$user->name} says: {$data['message']}";
+
+        $sent = $failed = [];
+        foreach ($emails as $email) {
+            RateLimiter::hit($key, 86400);
+            try {
+                Mail::raw("{$intro}{$note}{$offer}\n\nJoin here: {$link}\n\nIf you were not expecting this, you can ignore it.",
+                    fn ($m) => $m->to($email)->replyTo($user->email, $user->name)->subject("{$user->name} invited you to Nexis"));
+                $sent[] = $email;
+            } catch (\Throwable $e) {
+                report($e);
+                $failed[] = $email;
+            }
+        }
+        Access::audit($user, 'friends.invited', $client, ['sent' => count($sent)]);
+
+        return ['sent' => $sent, 'failed' => $failed];
     }
 
     // ---- public ----
@@ -160,6 +209,11 @@ class GrowthController extends Controller
     {
         // Locally the mail log stands in for a provider.
         return Notifier::mailConfigured() || app()->environment('local', 'testing');
+    }
+
+    private static function signupLink(): string
+    {
+        return config('nexis.frontend_url').'/signup?role=client';
     }
 
     private static function link(string $token): string

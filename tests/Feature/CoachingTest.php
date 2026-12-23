@@ -99,7 +99,9 @@ class CoachingTest extends TestCase
         $this->as($client)->getJson('/api/v1/client/habits')->assertForbidden();
         $this->as($client)->getJson('/api/v1/client/analytics')->assertForbidden();
         $this->as($client)->getJson('/api/v1/client/meal-guidance')->assertForbidden();
-        $this->as($client)->post('/api/v1/client/photos', ['photo' => $this->image(), 'angle' => 'front', 'taken_on' => '2026-12-23'], ['Accept' => 'application/json'])->assertForbidden();
+        // Sharing needs the trainer's feature; keeping a private photo does not.
+        $this->as($client)->post('/api/v1/client/photos', ['photo' => $this->image(), 'angle' => 'front', 'taken_on' => '2026-12-23', 'share' => '1'], ['Accept' => 'application/json'])->assertForbidden();
+        $this->as($client)->post('/api/v1/client/photos', ['photo' => $this->image(), 'angle' => 'front', 'taken_on' => '2026-12-23'], ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('shared', false);
         $this->as($trainer)->getJson("/api/v1/trainer/clients/{$rel->id}/habits")->assertForbidden();
         $this->as($trainer)->getJson('/api/v1/trainer/meal-templates')->assertForbidden();
         $this->as($trainer)->postJson('/api/v1/trainer/series', ['relationship_id' => $rel->id, 'starts_at' => now()->addDay()->toIso8601String(),

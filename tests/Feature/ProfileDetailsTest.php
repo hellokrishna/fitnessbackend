@@ -25,5 +25,24 @@ class ProfileDetailsTest extends TestCase
         $this->assertSame('1995-04-12', $profile->fresh()->date_of_birth->toDateString());
         $this->actingAs($user->fresh())->getJson('/api/v1/me')->assertOk()
             ->assertJsonPath('client.date_of_birth', '1995-04-12')->assertJsonPath('client.gender', 'female');
+
+        $this->actingAs($user->fresh())->postJson('/api/v1/client/measurements', ['metric' => 'Waist', 'value' => 80, 'unit' => 'cm', 'measured_on' => now()->toDateString()])->assertCreated();
+        $missing = $this->actingAs($user->fresh())->getJson('/api/v1/client/today')->assertOk()->json('missing');
+        $this->assertContains('height', $missing);
+        $this->assertNotContains('waist', $missing);
+        $this->assertNotContains('date of birth', $missing);
+
+        // A trainee with no trainer can keep private photos.
+        \Illuminate\Support\Facades\Storage::fake('local');
+        $photo = ['photo' => \Illuminate\Http\UploadedFile::fake()->image('a.jpg'), 'angle' => 'front', 'taken_on' => now()->toDateString()];
+        $this->actingAs($user->fresh())->post('/api/v1/client/photos', $photo, ['Accept' => 'application/json'])->assertCreated()->assertJsonPath('shared', false);
+        $this->actingAs($user->fresh())->getJson('/api/v1/client/photos')->assertOk()->assertJsonCount(1, 'photos')->assertJsonPath('can_share', false);
+
+        // A second photo for the same day replaces the first, file included.
+        $first = \App\Models\ProgressPhoto::where('client_id', $profile->id)->first();
+        $this->actingAs($user->fresh())->post('/api/v1/client/photos', ['photo' => \Illuminate\Http\UploadedFile::fake()->image('b.jpg')] + $photo, ['Accept' => 'application/json'])->assertCreated();
+        $this->assertSame(1, \App\Models\ProgressPhoto::where('client_id', $profile->id)->count());
+        $this->assertNotSame($first->id, \App\Models\ProgressPhoto::where('client_id', $profile->id)->first()->id);
+        \Illuminate\Support\Facades\Storage::disk('local')->assertMissing($first->path);
     }
 }

@@ -266,7 +266,7 @@ class AuthController extends Controller
         }
         if ($user->role === 'client') {
             $rel = Relationship::with('trainer')->where('client_id', $user->client->id)->where('status', 'active')->first();
-            $data['client'] = $user->client->only(['id', 'timezone', 'weight_unit', 'preferences', 'limitations', 'date_of_birth', 'gender']);
+            $data['client'] = \Illuminate\Support\Arr::only($user->client->toArray(), ['id', 'timezone', 'weight_unit', 'preferences', 'limitations', 'date_of_birth', 'gender']);
             $data['connection'] = $rel ? ['id' => $rel->id, 'trainer_name' => $rel->trainer->display_name, 'trainer_photo' => $rel->trainer->user->photoUrl()] : null;
             $data['features'] = $rel ? $enabled($rel->trainer) : [];
         }

@@ -189,6 +189,7 @@ class ClientController extends Controller
                 ->where('status', 'active')->latest()->get()->flatMap(fn ($a) => collect($a->meals)->where('date', $today)->flatMap(fn ($m) => $m['items']))->values(),
             'meals_today' => Meal::where('client_id', $client->id)->whereDate('eaten_on', $today)->oldest()->get(),
             'needs_setup' => ! Measurement::where('client_id', $client->id)->exists() && ! Goal::where('client_id', $client->id)->exists(),
+            'missing' => $this->missingDetails($client),
             'notes' => TrainerNote::whereIn('relationship_id', $relIds)->where('shared', true)->latest()->limit(3)->get(),
         ];
     }
@@ -364,11 +365,26 @@ class ClientController extends Controller
         $client = Access::client($request->user());
 
         return [
+            'missing' => $this->missingDetails($client),
             'goals' => Goal::where('client_id', $client->id)->latest()->get(),
             'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->limit(200)->get(),
             'workouts_completed' => Workout::where('client_id', $client->id)->where('status', 'completed')->count(),
             'workouts_eligible' => Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial', 'skipped', 'missed'])->count(),
         ];
+    }
+
+    /** What was skipped at sign-up and is still empty. Gender and limitations are left out: not answering is an answer. */
+    private function missingDetails($client): array
+    {
+        $recorded = Measurement::where('client_id', $client->id)->distinct()->pluck('metric')->all();
+
+        return array_values(array_filter([
+            $client->date_of_birth ? null : 'date of birth',
+            $client->preferences ? null : 'experience and equipment',
+            Goal::where('client_id', $client->id)->exists() ? null : 'a goal',
+            ...array_map(fn ($m) => in_array($m, $recorded, true) ? null : strtolower($m),
+                ['Body weight', 'Height', 'Waist', 'Hip', 'Chest', 'Arm', 'Thigh']),
+        ]));
     }
 
     public function addMeasurement(Request $request)
