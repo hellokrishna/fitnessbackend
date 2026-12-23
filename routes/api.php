@@ -8,6 +8,11 @@ use App\Http\Controllers\TrainerController;
 use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
+    // Each module registers its own routes and middleware.
+    foreach (glob(__DIR__.'/modules/*.php') as $module) {
+        require $module;
+    }
+
     Route::middleware('throttle:auth')->group(function () {
         Route::post('auth/register', [AuthController::class, 'register']);
         Route::post('auth/login', [AuthController::class, 'login']);

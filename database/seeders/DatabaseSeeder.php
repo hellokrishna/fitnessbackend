@@ -13,6 +13,9 @@ class DatabaseSeeder extends Seeder
     {
         // released = a real working implementation exists. Everything else stays visibly unavailable.
         $released = ['client.checkins', 'workout.rest_timer', 'schedule.client_self_booking'];
+        foreach (glob(config_path('released/*.php')) as $file) {
+            $released = array_merge($released, require $file);
+        }
         $keys = [
             'AI' => ['ai.workout_assistant', 'ai.food_recognition', 'ai.progress_summary', 'ai.smart_rescheduling', 'ai.performance_suggestions',
                 'ai.voice_to_workout', 'ai.smart_client_alerts', 'ai.template_recommendations', 'ai.personalized_reminders', 'ai.automated_reports', 'ai.equipment_filtering'],

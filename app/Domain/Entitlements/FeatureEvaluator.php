@@ -34,6 +34,11 @@ class FeatureEvaluator
         if (! $feature->global_enabled) {
             return $result(false, 'global_disabled', 'global');
         }
+        // A module that needs an external provider stays off until that provider is configured.
+        $needs = config("providers.requires.$key");
+        if ($needs && ! config($needs)) {
+            return $result(false, 'provider_not_configured', 'provider');
+        }
 
         $override = TrainerFeatureOverride::where('trainer_id', $trainer->id)->where('feature_id', $feature->id)->first();
         if ($override && (! $override->expires_at || $override->expires_at->isFuture())) {
