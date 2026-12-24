@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Ai\AiFailure;
 use App\Domain\Ai\AiService;
 use App\Domain\Ai\Modules\EquipmentFiltering;
 use App\Domain\Ai\Modules\RecordsModule;
@@ -30,19 +31,21 @@ class AiController extends Controller
     {
         $t = Access::trainer($request->user());
         $this->ai->expireStale();
-        $rels = Relationship::with('client.user:id,name')->where('trainer_id', $t->id)->where('status', 'active')->get();
+        $active = Relationship::where('trainer_id', $t->id)->where('status', 'active');
+        $rels = (clone $active)->with('client.user:id,name')->get()->keyBy('id');
+        $consents = AiConsent::granted()->whereIn('client_id', (clone $active)->select('client_id'))
+            ->whereIn('purpose', ['coaching_data', 'reminders'])->get(['client_id', 'purpose'])->groupBy('client_id');
 
         return [
             'configured' => $this->provider->configured(),
             'usage' => Quota::summary($t),
-            'features' => collect(array_keys(AiService::MODULES))->reject(fn ($k) => $k === 'ai.food_recognition')
-                ->map(fn ($k) => $this->ai->decide($t, $k))->values(),
-            'clients' => $rels->map(fn ($r) => ['id' => $r->id, 'name' => $r->client->user->name, 'ai_consent' => AiConsent::has($r->client_id, 'coaching_data'),
-                'reminder_consent' => AiConsent::has($r->client_id, 'reminders')])->values(),
+            'features' => $this->ai->decisions($t, array_values(array_diff(array_keys(AiService::MODULES), ['ai.food_recognition']))),
+            'clients' => $rels->map(fn ($r) => ['id' => $r->id, 'name' => $r->client->user->name, 'ai_consent' => $consents->get($r->client_id, collect())->contains('purpose', 'coaching_data'),
+                'reminder_consent' => $consents->get($r->client_id, collect())->contains('purpose', 'reminders')])->values(),
             'programs' => Program::where('trainer_id', $t->id)->latest()->get(['id', 'name']),
-            'workouts' => Workout::whereIn('relationship_id', $rels->pluck('id'))->whereIn('status', ['scheduled', 'missed'])
-                ->where('scheduled_date', '>=', now()->subDays(30)->toDateString())->orderBy('scheduled_date')->limit(100)->get()
-                ->map(fn ($w) => ['id' => $w->id, 'label' => $rels->firstWhere('id', $w->relationship_id)->client->user->name
+            'workouts' => Workout::whereIn('relationship_id', $rels->keys())->whereIn('status', ['scheduled', 'missed'])
+                ->where('scheduled_date', '>=', now()->subDays(30)->toDateString())->orderBy('scheduled_date')->limit(100)->get(['id', 'relationship_id', 'scheduled_date', 'title', 'status'])
+                ->map(fn ($w) => ['id' => $w->id, 'label' => $rels->get($w->relationship_id)->client->user->name
                     ." · {$w->scheduled_date->toDateString()} · {$w->title} ({$w->status})"])->values(),
             'requests' => AiRequest::where('user_id', $request->user()->id)->latest()->orderByDesc('id')->limit(30)->get()
                 ->map(fn ($r) => $r->only(['id', 'feature', 'state', 'error_code', 'created_at'])),
@@ -124,7 +127,7 @@ class AiController extends Controller
 
         try {
             return (new EquipmentFiltering)->match(new AiRequest(['trainer_id' => $t->id, 'input' => $input]));
-        } catch (\App\Domain\Ai\AiFailure $e) {
+        } catch (AiFailure $e) {
             abort($e->errorCode === 'record_unavailable' ? 404 : 422, $e->getMessage());
         }
     }
@@ -135,7 +138,8 @@ class AiController extends Controller
     {
         $client = Access::client($request->user());
         $rel = Relationship::where('client_id', $client->id)->where('status', 'active')->first();
-        $enabled = $rel ? collect(array_keys(AiService::MODULES))->filter(fn ($k) => $this->ai->decide($rel->trainer, $k)['enabled'])->values() : collect();
+        $enabled = $rel ? collect($this->ai->decisions($rel->trainer, array_keys(AiService::MODULES)))->where('enabled', true)->pluck('feature_key') : collect();
+        $consents = AiConsent::granted()->where('client_id', $client->id)->pluck('purpose');
 
         $food = $enabled->contains('ai.food_recognition');
         $premium = $food && ClientPackage::includesAiFood($client->id, $rel->trainer_id);
@@ -146,7 +150,7 @@ class AiController extends Controller
             'food_recognition' => $premium,
             'food_needs_premium' => $food && ! $premium,
             'any_ai' => $enabled->isNotEmpty(),
-            'consents' => collect(AiConsent::PURPOSES)->mapWithKeys(fn ($p) => [$p => AiConsent::has($client->id, $p)]),
+            'consents' => collect(AiConsent::PURPOSES)->mapWithKeys(fn ($p) => [$p => $consents->contains($p)]),
             'drafts' => AiRequest::where('user_id', $request->user()->id)->where('state', 'needs_review')->latest()->limit(5)->get()
                 ->map(fn ($r) => $this->ai->present($r)),
         ];

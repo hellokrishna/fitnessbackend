@@ -3,6 +3,7 @@
 namespace App\Domain\Entitlements;
 
 use App\Domain\Access;
+use App\Domain\Ai\Provider;
 use App\Models\Feature;
 use App\Models\PlanFeature;
 use App\Models\TrainerFeatureOverride;
@@ -35,11 +36,11 @@ class FeatureEvaluator
     }
 
     /** Every feature at once, with a fixed number of queries: this runs on each /me request. */
-    public function all(TrainerProfile $trainer): array
+    public function all(TrainerProfile $trainer, ?bool $operational = null): array
     {
-        $operational = Access::operational($trainer);
-        $overrides = TrainerFeatureOverride::where('trainer_id', $trainer->id)->get()->keyBy('feature_id');
-        $planId = $this->planId($trainer);
+        $operational ??= Access::operational($trainer);
+        $overrides = $operational ? TrainerFeatureOverride::where('trainer_id', $trainer->id)->get()->keyBy('feature_id') : collect();
+        $planId = $operational ? $this->planId($trainer) : null;
         $plan = $planId ? PlanFeature::where('plan_id', $planId)->get()->keyBy('feature_id') : collect();
 
         return Feature::orderBy('category')->orderBy('key')->get()
@@ -75,7 +76,7 @@ class FeatureEvaluator
         // A module that needs an external provider stays off until that provider is configured.
         // Keys contain dots, so index the array: config("providers.requires.ai.x") would look for nested arrays.
         $needs = config('providers.requires')[$feature->key] ?? null;
-        if (str_starts_with($feature->key, 'ai.') && ! app(\App\Domain\Ai\Provider::class)->configured()) {
+        if (str_starts_with($feature->key, 'ai.') && ! app(Provider::class)->configured()) {
             return $result(false, 'provider_not_configured', 'provider');
         }
         if ($needs && ! config($needs)) {

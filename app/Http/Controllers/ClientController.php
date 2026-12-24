@@ -233,25 +233,42 @@ class ClientController extends Controller
     public function today(Request $request)
     {
         $client = Access::client($request->user());
-        $today = now($client->timezone)->toDateString();
-        $workouts = Workout::with('assignment')->where('client_id', $client->id)->whereNotIn('status', ['cancelled'])
+        $local = now($client->timezone);
+        $today = $local->toDateString();
+        $tomorrow = $local->copy()->addDay()->toDateString();
+        $workouts = Workout::where('client_id', $client->id)->where('status', '!=', 'cancelled')
             ->whereHas('assignment', fn ($q) => $q->where('status', 'active'))
-            ->whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))->orderBy('scheduled_date')->orderBy('sequence_index')->get();
-        $current = $workouts->first(fn ($w) => ! in_array($w->status, Coaching::DONE) && Coaching::isAvailable($w, $client->timezone));
-        $relIds = Relationship::where('client_id', $client->id)->pluck('id');
+            ->whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'));
+        // Match Coaching::isAvailable, but select the first eligible workout in SQL instead of loading the program history.
+        $current = (clone $workouts)->with('assignment')->whereNotIn('status', Coaching::DONE)
+            ->where(function ($q) use ($tomorrow) {
+                $q->whereNotNull('released_at')->orWhere('status', 'in_progress')
+                    ->orWhere(fn ($calendar) => $calendar->where('scheduled_date', '<', $tomorrow)
+                        ->whereHas('assignment', fn ($a) => $a->where('progression', 'calendar')))
+                    ->orWhere(fn ($sequence) => $sequence->whereHas('assignment', fn ($a) => $a->where('progression', '!=', 'calendar'))
+                        ->whereNotExists(fn ($earlier) => $earlier->selectRaw('1')->from('workouts as earlier')
+                            ->whereColumn('earlier.assignment_id', 'workouts.assignment_id')
+                            ->whereColumn('earlier.sequence_index', '<', 'workouts.sequence_index')
+                            ->whereNotIn('earlier.status', Coaching::DONE)));
+            })->orderBy('scheduled_date')->orderBy('sequence_index')->first();
+        $next = $current ? null : (clone $workouts)->with('assignment')->where('status', 'scheduled')
+            ->where('scheduled_date', '>=', $tomorrow)->orderBy('scheduled_date')->orderBy('sequence_index')->first();
+        $relIds = Relationship::where('client_id', $client->id)->select('id');
+        $recorded = Measurement::where('client_id', $client->id)->distinct()->pluck('metric')->all();
+        $hasGoal = Goal::where('client_id', $client->id)->exists();
 
         return [
             'date' => $today,
             'workout' => $current,
-            'next' => $current ? null : $workouts->first(fn ($w) => $w->status === 'scheduled' && $w->scheduled_date->toDateString() > $today),
-            'has_program' => $workouts->isNotEmpty(),
+            'next' => $next,
+            'has_program' => $current !== null || $next !== null || $workouts->exists(),
             'appointment' => Appointment::whereIn('relationship_id', $relIds)->whereIn('status', ['requested', 'confirmed'])
                 ->where('ends_at', '>=', now())->orderBy('starts_at')->first(),
             'meal_plan' => Assignment::whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))
                 ->where('status', 'active')->latest()->get()->flatMap(fn ($a) => collect($a->meals)->where('date', $today)->flatMap(fn ($m) => $m['items']))->values(),
-            'meals_today' => Meal::where('client_id', $client->id)->whereDate('eaten_on', $today)->oldest()->get(),
-            'needs_setup' => ! Measurement::where('client_id', $client->id)->exists() && ! Goal::where('client_id', $client->id)->exists(),
-            'missing' => $this->missingDetails($client),
+            'meals_today' => Meal::where('client_id', $client->id)->where('eaten_on', '>=', $today)->where('eaten_on', '<', $tomorrow)->oldest()->get(),
+            'needs_setup' => $recorded === [] && ! $hasGoal,
+            'missing' => $this->missingDetails($client, $recorded, $hasGoal),
             'notes' => TrainerNote::whereIn('relationship_id', $relIds)->where('shared', true)->latest()->limit(3)->get(),
         ];
     }
@@ -262,7 +279,7 @@ class ClientController extends Controller
 
         // Newest first, so without a page number the one holding today is shown rather than the far future.
         $mine = fn () => Workout::where('client_id', $client->id);
-        $page = $request->integer('page') ?: intdiv($mine()->whereDate('scheduled_date', '>', now($client->timezone)->toDateString())->count(), 40) + 1;
+        $page = $request->integer('page') ?: intdiv($mine()->where('scheduled_date', '>=', now($client->timezone)->addDay()->toDateString())->count(), 40) + 1;
 
         return $mine()->orderByDesc('scheduled_date')->paginate(40, ['*'], 'page', $page);
     }
@@ -467,25 +484,29 @@ class ClientController extends Controller
     public function progress(Request $request)
     {
         $client = Access::client($request->user());
+        $goals = Goal::where('client_id', $client->id)->latest()->get();
+        $counts = Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial', 'skipped', 'missed'])
+            ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
 
         return [
-            'missing' => $this->missingDetails($client),
-            'goals' => Goal::where('client_id', $client->id)->latest()->get(),
+            'missing' => $this->missingDetails($client, hasGoal: $goals->isNotEmpty()),
+            'goals' => $goals,
             'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->orderByDesc('id')->limit(200)->get(),
-            'workouts_completed' => Workout::where('client_id', $client->id)->where('status', 'completed')->count(),
-            'workouts_eligible' => Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial', 'skipped', 'missed'])->count(),
+            'workouts_completed' => (int) $counts->get('completed', 0),
+            'workouts_eligible' => (int) $counts->sum(),
         ];
     }
 
     /** What was skipped at sign-up and is still empty. Gender and limitations are left out: not answering is an answer. */
-    private function missingDetails($client): array
+    private function missingDetails($client, ?array $recorded = null, ?bool $hasGoal = null): array
     {
-        $recorded = Measurement::where('client_id', $client->id)->distinct()->pluck('metric')->all();
+        $recorded ??= Measurement::where('client_id', $client->id)->distinct()->pluck('metric')->all();
+        $hasGoal ??= Goal::where('client_id', $client->id)->exists();
 
         return array_values(array_filter([
             $client->date_of_birth ? null : 'date of birth',
             $client->preferences ? null : 'experience and equipment',
-            Goal::where('client_id', $client->id)->exists() ? null : 'a goal',
+            $hasGoal ? null : 'a goal',
             ...array_map(fn ($m) => in_array($m, $recorded, true) ? null : strtolower($m),
                 ['Body weight', 'Height', 'Waist', 'Hip', 'Chest', 'Arm', 'Thigh']),
         ]));

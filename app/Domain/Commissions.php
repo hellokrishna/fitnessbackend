@@ -118,7 +118,7 @@ class Commissions
     public static function overdue(TrainerProfile $trainer): bool
     {
         return CommissionStatement::where('trainer_id', $trainer->id)->where('status', 'issued')
-            ->whereDate('due_on', '<', self::today())->exists();
+            ->where('due_on', '<', self::today())->exists();
     }
 
     /** Bill every trainer for commission earned up to the last day of the previous month. */

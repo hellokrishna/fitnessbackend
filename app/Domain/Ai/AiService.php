@@ -10,6 +10,7 @@ use App\Models\AiRequest;
 use App\Models\TrainerProfile;
 use App\Models\User;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Throwable;
@@ -49,7 +50,23 @@ class AiService
     /** Server-side decision with this adapter's own readiness check on top. */
     public function decide(TrainerProfile $trainer, string $feature): array
     {
-        $decision = $this->features->decide($trainer, $feature);
+        return $this->withProvider($this->features->decide($trainer, $feature));
+    }
+
+    /** Evaluate the module list together; individual actions still check access independently. */
+    public function decisions(TrainerProfile $trainer, array $keys): array
+    {
+        $decisions = collect($this->features->all($trainer))->keyBy('feature_key');
+
+        return array_map(function ($key) use ($decisions) {
+            $decision = $decisions->get($key) ?? ['feature_key' => $key, 'enabled' => false, 'reason_code' => 'unknown_feature', 'effective_source' => 'registry'];
+
+            return $this->withProvider(Arr::only($decision, ['feature_key', 'enabled', 'reason_code', 'effective_source']));
+        }, $keys);
+    }
+
+    private function withProvider(array $decision): array
+    {
         if ($decision['enabled'] && ! $this->provider->configured()) {
             return ['enabled' => false, 'reason_code' => 'provider_not_configured'] + $decision;
         }

@@ -146,11 +146,13 @@ class TrainerController extends Controller
     {
         $t = Access::trainer($request->user());
         $rels = Relationship::where('trainer_id', $t->id);
-        $active = (clone $rels)->where('status', 'active')->pluck('id');
+        $active = (clone $rels)->where('status', 'active')->select('id');
+        $counts = $rels->whereIn('status', ['active', 'requested'])->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
+        $local = now($t->timezone);
 
         return [
-            'active_clients' => $active->count(),
-            'requests' => (clone $rels)->where('status', 'requested')->count(),
+            'active_clients' => (int) $counts->get('active', 0),
+            'requests' => (int) $counts->get('requested', 0),
             'upcoming' => Appointment::with('relationship.client.user:id,name,photo_path')->where('trainer_id', $t->id)
                 ->whereIn('status', ['requested', 'confirmed'])->where('ends_at', '>=', now())->orderBy('starts_at')->limit(5)->get()
                 ->map(function ($appointment) {
@@ -159,7 +161,8 @@ class TrainerController extends Controller
 
                     return $row;
                 }),
-            'todays_workouts' => Workout::whereIn('relationship_id', $active)->whereDate('scheduled_date', now($t->timezone)->toDateString())->count(),
+            'todays_workouts' => Workout::whereIn('relationship_id', $active)->where('scheduled_date', '>=', $local->toDateString())
+                ->where('scheduled_date', '<', $local->copy()->addDay()->toDateString())->count(),
             'missed_workouts' => Workout::whereIn('relationship_id', $active)->where('status', 'missed')->where('scheduled_date', '>=', now()->subDays(7))->count(),
             'awaiting_review' => Workout::whereIn('relationship_id', $active)->whereIn('status', ['completed', 'partial'])->whereNull('trainer_review')->count(),
             'pending_payments' => PaymentProof::where('status', 'submitted')->whereHas('invoice', fn ($q) => $q->whereIn('relationship_id', $active))->count(),
@@ -175,13 +178,14 @@ class TrainerController extends Controller
 
         return Relationship::with('client.user:id,name,email,photo_path')->where('trainer_id', $t->id)->where('status', $status)
             ->when($q !== '', fn ($query) => $query->whereHas('client.user', fn ($u) => $u->where('name', 'like', "%$q%")))
+            ->when($status === 'active', fn ($query) => $query->withMax('workouts as last_workout_at', 'completed_at'))
             ->latest()->paginate(min(500, max(1, $request->integer('per_page', 25))))->through(fn ($r) => [
                 'id' => $r->id, 'status' => $r->status, 'name' => $r->client->user->name, 'email' => $r->client->user->email,
                 // Photos are visible while the request is open or the connection is active.
                 'photo_url' => in_array($r->status, ['active', 'requested'], true) ? $r->client->user->photoUrl() : null,
                 'started_at' => $r->started_at,
                 // Last activity = most recent completed workout.
-                'last_workout_at' => $r->status === 'active' ? Workout::where('relationship_id', $r->id)->max('completed_at') : null,
+                'last_workout_at' => $r->status === 'active' ? $r->last_workout_at : null,
             ]);
     }
 
@@ -189,8 +193,8 @@ class TrainerController extends Controller
     {
         $rel = Access::relationship($request->user(), $id, true);
         $client = $rel->client->load('user:id,name,email,photo_path');
-        $packages = ClientPackage::where('relationship_id', $rel->id)->latest()->get()
-            ->map(fn ($p) => $p->toArray() + ['remaining' => (int) $p->ledger()->sum('delta')]);
+        $packages = ClientPackage::where('relationship_id', $rel->id)->withSum('ledger as remaining', 'delta')->latest()->get()
+            ->map(fn ($p) => array_replace($p->toArray(), ['remaining' => (int) $p->remaining]));
 
         return [
             'relationship' => $rel->only(['id', 'status', 'share_nutrition', 'share_progress', 'share_limitations', 'started_at']),
@@ -500,25 +504,49 @@ class TrainerController extends Controller
     {
         $trainer = Access::trainer($request->user());
 
-        return Relationship::with('client.user')->where('trainer_id', $trainer->id)->where('status', 'active')->get()->map(function ($rel) {
-            $today = now($rel->client->timezone)->toDateString();
-            $from = now($rel->client->timezone)->subDays(6)->toDateString();
-            $workouts = Workout::where('relationship_id', $rel->id)->where('status', '!=', 'cancelled')
-                ->whereDate('scheduled_date', '>=', $from)->whereDate('scheduled_date', '<=', $today)->get(['status', 'scheduled_date']);
+        $active = Relationship::where('trainer_id', $trainer->id)->where('status', 'active');
+        $relationships = (clone $active)->with('client.user:id,name,photo_path')->get();
+        if ($relationships->isEmpty()) {
+            return collect();
+        }
+
+        $clock = now();
+        $windows = $relationships->mapWithKeys(function ($rel) use ($clock) {
+            $local = $clock->copy()->setTimezone($rel->client->timezone);
+
+            return [$rel->id => ['today' => $local->toDateString(), 'from' => $local->copy()->subDays(6)->toDateString()]];
+        });
+        $from = $windows->min('from');
+        $until = Carbon::parse($windows->max('today'))->addDay()->toDateString();
+        $activeIds = (clone $active)->select('id');
+        $workoutDays = Workout::whereIn('relationship_id', $activeIds)->where('status', '!=', 'cancelled')
+            ->where('scheduled_date', '>=', $from)->where('scheduled_date', '<', $until)
+            ->selectRaw('relationship_id, scheduled_date, status, count(*) as total')
+            ->groupBy('relationship_id', 'scheduled_date', 'status')->get()->groupBy('relationship_id');
+        $programs = Assignment::whereIn('relationship_id', $activeIds)->where('status', 'active')
+            ->get(['relationship_id', 'name'])->groupBy('relationship_id');
+        $diets = MealTemplateAssignment::whereIn('relationship_id', $activeIds)->where('status', 'active')
+            ->get(['relationship_id', 'snapshot'])->groupBy('relationship_id');
+        $mealDays = Meal::whereIn('client_id', (clone $active)->where('share_nutrition', true)->select('client_id'))
+            ->where('eaten_on', '>=', $from)->where('eaten_on', '<', $until)->select('client_id', 'eaten_on')->distinct()->get()->groupBy('client_id');
+
+        return $relationships->map(function ($rel) use ($windows, $workoutDays, $programs, $diets, $mealDays) {
+            ['from' => $from, 'today' => $today] = $windows->get($rel->id);
+            $workouts = $workoutDays->get($rel->id, collect())->filter(fn ($w) => $w->scheduled_date->toDateString() >= $from && $w->scheduled_date->toDateString() <= $today);
 
             return [
                 'id' => $rel->id, 'name' => $rel->client->user->name, 'photo_url' => $rel->client->user->photoUrl(),
-                'programs' => Assignment::where('relationship_id', $rel->id)->where('status', 'active')->pluck('name'),
-                'diets' => MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->get()->map(fn ($a) => $a->snapshot['name']),
-                'planned' => $workouts->count(),
-                'done' => $workouts->whereIn('status', ['completed', 'partial'])->count(),
-                'skipped' => $workouts->where('status', 'skipped')->count(),
+                'programs' => $programs->get($rel->id, collect())->pluck('name'),
+                'diets' => $diets->get($rel->id, collect())->map(fn ($a) => $a->snapshot['name']),
+                'planned' => (int) $workouts->sum('total'),
+                'done' => (int) $workouts->whereIn('status', ['completed', 'partial'])->sum('total'),
+                'skipped' => (int) $workouts->where('status', 'skipped')->sum('total'),
                 // Past days that were never done count as missed, even during the catch-up day.
-                'missed' => $workouts->filter(fn ($w) => $w->status === 'missed'
-                    || (in_array($w->status, ['scheduled', 'in_progress']) && $w->scheduled_date->toDateString() < $today))->count(),
+                'missed' => (int) $workouts->filter(fn ($w) => $w->status === 'missed'
+                    || (in_array($w->status, ['scheduled', 'in_progress']) && $w->scheduled_date->toDateString() < $today))->sum('total'),
                 'meal_days' => $rel->share_nutrition
-                    ? Meal::where('client_id', $rel->client_id)->whereDate('eaten_on', '>=', $from)->whereDate('eaten_on', '<=', $today)
-                        ->pluck('eaten_on')->map(fn ($d) => substr((string) $d, 0, 10))->unique()->count()
+                    ? $mealDays->get($rel->client_id, collect())->filter(fn ($m) => $m->eaten_on->toDateString() >= $from && $m->eaten_on->toDateString() <= $today)
+                        ->map(fn ($m) => $m->eaten_on->toDateString())->unique()->count()
                     : null,
             ];
         })->sortByDesc(fn ($c) => $c['missed'] + $c['skipped'])->values();

@@ -4,9 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Account\Legal;
-use App\Domain\Commissions;
 use App\Domain\Account\Totp;
+use App\Domain\Commissions;
 use App\Domain\Entitlements\FeatureEvaluator;
+use App\Domain\Points;
 use App\Models\AccountSecurity;
 use App\Models\ClientProfile;
 use App\Models\Notice;
@@ -16,6 +17,7 @@ use App\Models\TrainerProfile;
 use App\Models\User;
 use Illuminate\Auth\Events\Registered;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -61,7 +63,7 @@ class AuthController extends Controller
             $user->save();
             if ($user->role === 'trainer') {
                 $profile = TrainerProfile::create(['user_id' => $user->id, 'display_name' => $user->name]);
-                \App\Domain\Points::linkTrainer($profile, $data['ref'] ?? null); // an unknown code never blocks sign-up
+                Points::linkTrainer($profile, $data['ref'] ?? null); // an unknown code never blocks sign-up
             } else {
                 ClientProfile::create(['user_id' => $user->id]);
             }
@@ -238,7 +240,7 @@ class AuthController extends Controller
                 $user->markEmailAsVerified();
             }
             DB::table('sessions')->where('user_id', $user->id)->delete();
-            \App\Models\PushSubscription::where('user_id', $user->id)->delete();
+            PushSubscription::where('user_id', $user->id)->delete();
             // A reset is how someone takes an account back, so devices added by anyone else must go too.
             $user->passkeys()->delete();
             AccountSecurity::of($user->id)->update(['password_set' => true]);
@@ -273,17 +275,21 @@ class AuthController extends Controller
             'features' => [],
         ];
         $evaluator = app(FeatureEvaluator::class);
-        $enabled = fn (TrainerProfile $t) => array_values(array_column(array_filter($evaluator->all($t), fn ($f) => $f['enabled']), 'feature_key'));
+        $enabled = fn (TrainerProfile $t, ?bool $operational = null) => array_values(array_column(array_filter($evaluator->all($t, $operational), fn ($f) => $f['enabled']), 'feature_key'));
 
         if ($user->role === 'trainer') {
             $t = $user->trainer;
+            $t->setRelation('user', $user);
+            $commercialState = Access::commercialState($t);
+            $commissionOverdue = Commissions::overdue($t);
+            $operational = Access::operational($t, $commercialState, $commissionOverdue);
             $data['trainer'] = $t->only(['id', 'display_name', 'bio', 'specialties', 'experience', 'timezone', 'review_state', 'review_note', 'listed'])
-                + ['commercial_state' => Access::commercialState($t), 'operational' => Access::operational($t), 'commission_overdue' => Commissions::overdue($t)];
-            $data['features'] = $enabled($t);
+                + ['commercial_state' => $commercialState, 'operational' => $operational, 'commission_overdue' => $commissionOverdue];
+            $data['features'] = $enabled($t, $operational);
         }
         if ($user->role === 'client') {
             $rel = Relationship::with('trainer')->where('client_id', $user->client->id)->where('status', 'active')->first();
-            $data['client'] = \Illuminate\Support\Arr::only($user->client->toArray(), ['id', 'timezone', 'weight_unit', 'preferences', 'limitations', 'date_of_birth', 'gender']);
+            $data['client'] = Arr::only($user->client->toArray(), ['id', 'timezone', 'weight_unit', 'preferences', 'limitations', 'date_of_birth', 'gender']);
             $data['connection'] = $rel ? ['id' => $rel->id, 'trainer_name' => $rel->trainer->display_name, 'trainer_photo' => $rel->trainer->user->photoUrl()] : null;
             $data['features'] = $rel ? $enabled($rel->trainer) : [];
         }

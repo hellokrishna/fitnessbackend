@@ -59,8 +59,9 @@ class ProfilePhotoController extends Controller
 
     public function trainers()
     {
-        return TrainerProfile::with('user')->where('listed', true)->where('review_state', 'approved')->latest()->limit(60)->get()
-            ->filter(fn ($t) => Access::operational($t))->values()
+        $trainers = TrainerProfile::with('user:id,status,photo_path')->where('listed', true)->where('review_state', 'approved')->latest()->limit(60)->get();
+
+        return Access::operationalTrainers($trainers)->values()
             ->map(fn ($t) => $this->card($t));
     }
 

@@ -5,11 +5,13 @@ namespace App\Domain;
 use App\Domain\Account\Notifier;
 use App\Models\AuditEvent;
 use App\Models\ClientProfile;
+use App\Models\CommissionStatement;
 use App\Models\Notice;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\TrainerSubscription;
 use App\Models\User;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -19,6 +21,28 @@ class Access
     public static function commercialState(TrainerProfile $trainer): string
     {
         $sub = TrainerSubscription::where('trainer_id', $trainer->id)->whereIn('state', ['active', 'trial'])->orderByDesc('ends_at')->first();
+
+        return self::stateForSubscription($trainer, $sub);
+    }
+
+    /** Resolve subscriptions for a bounded list without one lookup per trainer. */
+    public static function commercialStates(Collection $trainers): Collection
+    {
+        if ($trainers->isEmpty()) {
+            return collect();
+        }
+        $latestIds = TrainerProfile::whereIn('id', $trainers->pluck('id'))->selectSub(
+            TrainerSubscription::select('id')->whereColumn('trainer_id', 'trainer_profiles.id')
+                ->whereIn('state', ['active', 'trial'])->orderByDesc('ends_at')->limit(1),
+            'subscription_id',
+        );
+        $subscriptions = TrainerSubscription::whereIn('id', $latestIds)->get()->keyBy('trainer_id');
+
+        return $trainers->mapWithKeys(fn ($trainer) => [$trainer->id => self::stateForSubscription($trainer, $subscriptions->get($trainer->id))]);
+    }
+
+    private static function stateForSubscription(TrainerProfile $trainer, ?TrainerSubscription $sub): string
+    {
         if (! $sub) {
             return $trainer->commercial_state === 'cancelled' ? 'cancelled' : 'pending_payment';
         }
@@ -29,12 +53,26 @@ class Access
         return $sub->ends_at->copy()->addDays($sub->terms['grace_days'] ?? 0)->isFuture() ? 'grace' : 'expired';
     }
 
-    public static function operational(TrainerProfile $trainer): bool
+    /** Public discovery checks the same eligibility rules, in bulk, without persisting decisions. */
+    public static function operationalTrainers(Collection $trainers): Collection
+    {
+        $eligible = $trainers->filter(fn ($trainer) => $trainer->review_state === 'approved' && $trainer->user->status === 'active');
+        if ($eligible->isEmpty()) {
+            return $eligible;
+        }
+        $states = self::commercialStates($eligible);
+        $overdue = CommissionStatement::whereIn('trainer_id', $eligible->pluck('id'))->where('status', 'issued')
+            ->where('due_on', '<', Commissions::today())->distinct()->pluck('trainer_id')->flip();
+
+        return $eligible->filter(fn ($trainer) => self::operational($trainer, $states->get($trainer->id), $overdue->has($trainer->id)));
+    }
+
+    public static function operational(TrainerProfile $trainer, ?string $commercialState = null, ?bool $commissionOverdue = null): bool
     {
         return $trainer->review_state === 'approved'
             && $trainer->user->status === 'active'
-            && in_array(self::commercialState($trainer), ['trial', 'active', 'grace'], true)
-            && ! Commissions::overdue($trainer);
+            && in_array($commercialState ?? self::commercialState($trainer), ['trial', 'active', 'grace'], true)
+            && ! ($commissionOverdue ?? Commissions::overdue($trainer));
     }
 
     public static function trainer(User $user, bool $operational = true): TrainerProfile

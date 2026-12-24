@@ -10,6 +10,11 @@ class AiConsent extends Base
 
     public static function has(string $clientId, string $purpose): bool
     {
-        return self::where('client_id', $clientId)->where('purpose', $purpose)->whereNotNull('granted_at')->whereNull('revoked_at')->exists();
+        return static::granted()->where('client_id', $clientId)->where('purpose', $purpose)->exists();
+    }
+
+    public function scopeGranted($query)
+    {
+        return $query->whereNotNull('granted_at')->whereNull('revoked_at');
     }
 }

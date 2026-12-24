@@ -19,6 +19,9 @@ return [
 
     'default' => env('DB_CONNECTION', 'sqlite'),
 
+    // Opt-in cumulative database time warning per HTTP request; zero disables it.
+    'slow_request_threshold_ms' => (int) env('DB_SLOW_REQUEST_THRESHOLD_MS', 0),
+
     /*
     |--------------------------------------------------------------------------
     | Database Connections

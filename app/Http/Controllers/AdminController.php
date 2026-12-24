@@ -28,12 +28,14 @@ class AdminController extends Controller
 {
     public function dashboard()
     {
+        $submitted = PlatformInvoice::where('status', 'submitted')->count();
+
         return [
             'trainers' => TrainerProfile::selectRaw('review_state, count(*) as total')->groupBy('review_state')->pluck('total', 'review_state'),
             'clients' => User::where('role', 'client')->count(),
             'active_connections' => Relationship::where('status', 'active')->count(),
-            'invoices_to_review' => PlatformInvoice::where('status', 'submitted')->count(),
-            'payments_to_review' => PlatformInvoice::where('status', 'submitted')->count()
+            'invoices_to_review' => $submitted,
+            'payments_to_review' => $submitted
                 + SmartAiSubscription::where('status', 'submitted')->count()
                 + CommissionStatement::where('status', 'submitted')->count(),
             // Approved payments only; a subscription that was later ended early was still paid for.
@@ -48,10 +50,13 @@ class AdminController extends Controller
         $request->validate(['q' => 'nullable|string|max:100']);
         $q = $request->string('q')->toString();
 
-        return TrainerProfile::with('user:id,name,email,phone,status,photo_path')
+        $page = TrainerProfile::with('user:id,name,email,phone,status,photo_path')
             ->when($request->filled('review_state'), fn ($query) => $query->where('review_state', $request->review_state))
             ->when($q !== '', fn ($query) => $query->whereHas('user', fn ($u) => $u->where('name', 'like', "%$q%")->orWhere('email', 'like', "%$q%")))
-            ->latest()->paginate(25)->through(fn ($t) => $t->toArray() + ['state' => Access::commercialState($t), 'photo_url' => $t->user->photoUrl()]);
+            ->latest()->paginate(25);
+        $states = Access::commercialStates($page->getCollection());
+
+        return $page->through(fn ($t) => $t->toArray() + ['state' => $states->get($t->id), 'photo_url' => $t->user->photoUrl()]);
     }
 
     public function trainer(TrainerProfile $trainer, FeatureEvaluator $features)
