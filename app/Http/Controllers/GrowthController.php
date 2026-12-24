@@ -191,7 +191,7 @@ class GrowthController extends Controller
 
     // ---- public ----
 
-    /** Packages of a trainer who chose to be public. */
+    /** Packages of an approved trainer on the public website. */
     public function publicPackages(TrainerProfile $trainer)
     {
         abort_unless($trainer->listed && $trainer->review_state === 'approved' && Access::operational($trainer), 404);

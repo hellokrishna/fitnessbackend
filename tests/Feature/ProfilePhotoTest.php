@@ -48,6 +48,28 @@ class ProfilePhotoTest extends TestCase
         $this->getJson("/api/v1/public/trainers/{$hidden->id}")->assertNotFound();
     }
 
+    public function test_approving_a_trainer_shows_them_on_the_website(): void
+    {
+        [$user, $trainer] = $this->trainer(false);
+        $trainer->update(['review_state' => 'submitted', 'listed' => false]);
+        $admin = User::factory()->make();
+        $admin->role = 'super_admin';
+        $admin->status = 'active';
+        $admin->save();
+
+        $this->actingAs($admin)->postJson("/api/v1/admin/trainers/{$trainer->id}/review", ['decision' => 'approved'])->assertOk();
+        $this->assertTrue((bool) $trainer->fresh()->listed);
+        $this->app['auth']->forgetGuards();
+        $this->assertSame([$trainer->id], array_column($this->getJson('/api/v1/public/trainers')->assertOk()->json(), 'id'));
+        $this->getJson("/api/v1/public/trainers/{$trainer->id}")->assertOk()->assertJsonPath('display_name', 'Coach');
+
+        $this->actingAs($user->fresh())->postJson('/api/v1/trainer/profile', [
+            'display_name' => 'Coach', 'timezone' => 'Asia/Kathmandu', 'listed' => false,
+        ])->assertOk();
+        $this->app['auth']->forgetGuards();
+        $this->assertSame([], $this->getJson('/api/v1/public/trainers')->assertOk()->json());
+    }
+
     public function test_photos_are_private_to_strangers(): void
     {
         Storage::fake('local');

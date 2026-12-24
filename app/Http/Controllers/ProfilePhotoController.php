@@ -12,7 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
-/** Profile photos for every account, and the public list of trainers who chose to be shown. */
+/** Profile photos for every account, and the public list of approved trainers. */
 class ProfilePhotoController extends Controller
 {
     public function store(Request $request)
@@ -59,7 +59,7 @@ class ProfilePhotoController extends Controller
 
     public function trainers()
     {
-        $trainers = TrainerProfile::with('user:id,status,photo_path')->where('listed', true)->where('review_state', 'approved')->latest()->limit(60)->get();
+        $trainers = TrainerProfile::with('user:id,status,photo_path')->where('listed', true)->where('review_state', 'approved')->orderBy('display_name')->get();
 
         return Access::operationalTrainers($trainers)->values()
             ->map(fn ($t) => $this->card($t));

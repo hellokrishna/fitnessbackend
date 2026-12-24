@@ -120,7 +120,7 @@ class Billing
             // Confirming the payment also confirms the trainer. A rejection or suspension is only lifted on the trainer's own screen.
             $before = $invoice->trainer->review_state;
             if (in_array($before, ['draft', 'submitted', 'under_review'])) {
-                $invoice->trainer->update(['review_state' => 'approved', 'review_note' => null]);
+                $invoice->trainer->update(['review_state' => 'approved', 'review_note' => null, 'listed' => true]);
                 Access::audit($admin, 'trainer.review', $invoice->trainer, ['before' => $before, 'after' => 'approved', 'reason' => "Payment confirmed for {$invoice->number}"]);
             }
             Points::trainerPaid($invoice->trainer);

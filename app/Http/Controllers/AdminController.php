@@ -78,14 +78,19 @@ class AdminController extends Controller
         $data = $request->validate(['decision' => 'required|in:approved,rejected,suspended', 'reason' => 'required_unless:decision,approved|nullable|string|max:255']);
         $before = $trainer->review_state;
         abort_if($data['decision'] === 'approved' && ! in_array($before, ['submitted', 'under_review', 'suspended']), 409, 'This profile has not been submitted.');
-        $trainer->update(['review_state' => $data['decision'], 'review_note' => $data['reason'] ?? null]);
+        $trainer->update([
+            'review_state' => $data['decision'],
+            'review_note' => $data['reason'] ?? null,
+            // Approval puts the profile on the public website. The trainer or an administrator can hide it later.
+            ...($data['decision'] === 'approved' ? ['listed' => true] : []),
+        ]);
         Access::audit($request->user(), 'trainer.review', $trainer, ['before' => $before, 'after' => $data['decision'], 'reason' => $data['reason'] ?? null]);
         Access::notify($trainer->user_id, "Your trainer profile is now {$data['decision']}", '/trainer/dashboard');
 
         return $trainer;
     }
 
-    /** Administrators may take a profile off the public website, but only its owner can publish it. */
+    /** Administrators may take an approved profile off the public website. The trainer can show it again from Profile. */
     public function unlist(Request $request, TrainerProfile $trainer)
     {
         $trainer->update(['listed' => false]);

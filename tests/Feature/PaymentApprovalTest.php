@@ -21,7 +21,9 @@ class PaymentApprovalTest extends TestCase
         [$user, $trainer] = $this->confirmPayment('draft');
 
         $this->assertSame('approved', $trainer->fresh()->review_state);
+        $this->assertTrue((bool) $trainer->fresh()->listed);
         $this->actingAs($user->fresh())->postJson('/api/v1/trainer/invitations', [])->assertSuccessful();
+        $this->assertSame([$trainer->id], array_column($this->getJson('/api/v1/public/trainers')->assertOk()->json(), 'id'));
     }
 
     public function test_confirming_the_payment_does_not_lift_a_suspension(): void
