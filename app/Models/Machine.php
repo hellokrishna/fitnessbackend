@@ -2,9 +2,14 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Relations\BelongsToMany;
+
 class Machine extends Base
 {
     use HasImage;
 
-    public function exercises() { return $this->belongsToMany(Exercise::class, 'exercise_machine'); }
+    public function exercises(): BelongsToMany
+    {
+        return $this->belongsToMany(Exercise::class, 'exercise_machine');
+    }
 }

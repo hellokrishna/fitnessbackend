@@ -7,9 +7,11 @@ use App\Domain\Activity;
 use App\Domain\Coaching;
 use App\Domain\Discounts;
 use App\Domain\Entitlements\FeatureEvaluator;
+use App\Domain\Lifecycle;
 use App\Domain\Points;
 use App\Domain\Refunds;
 use App\Models\Appointment;
+use App\Models\Assignment;
 use App\Models\Checkin;
 use App\Models\ClientInvoice;
 use App\Models\ClientPackage;
@@ -28,7 +30,9 @@ use App\Models\TrainerNote;
 use App\Models\TrainerProfile;
 use App\Models\Workout;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 class ClientController extends Controller
 {
@@ -42,6 +46,21 @@ class ClientController extends Controller
             404, 'This invitation is invalid, expired or already used.');
 
         return $invite;
+    }
+
+    /** Links use the secret token. The Trainer page accepts by invitation id, and only for the invited email. */
+    private function inviteForAccept(string $token, string $email, bool $lock = false): Invitation
+    {
+        $invite = Invitation::whereKey($token)->when($lock, fn ($q) => $q->lockForUpdate())->first();
+        if ($invite) {
+            abort_unless($invite->email && $invite->email === $email, 404, 'This invitation is invalid, expired or already used.');
+            abort_unless(! $invite->revoked_at && $invite->expires_at->isFuture() && ($invite->reusable || $invite->uses === 0),
+                404, 'This invitation is invalid, expired or already used.');
+
+            return $invite;
+        }
+
+        return $this->usableInvite($token, $lock);
     }
 
     /** Never saved: it only carries who is inviting. */
@@ -66,6 +85,24 @@ class ClientController extends Controller
         return $trainer->only(['display_name', 'bio', 'specialties', 'experience']) + ['packages' => GrowthController::packagesOf($trainer)];
     }
 
+    /** Invitations emailed to this trainee, so they can accept from the Trainer page without the original link. */
+    public function invitations(Request $request)
+    {
+        $user = $request->user();
+        Access::client($user);
+
+        return Invitation::with('trainer.user')->where('email', $user->email)->whereNull('revoked_at')
+            ->where('expires_at', '>', now())->where('uses', 0)->latest()->get()
+            ->filter(fn (Invitation $invite) => $invite->trainer && Access::operational($invite->trainer))
+            ->values()
+            ->map(fn (Invitation $invite) => [
+                'id' => $invite->id,
+                'expires_at' => $invite->expires_at,
+                'trainer' => $invite->trainer->only(['id', 'display_name', 'specialties', 'experience', 'bio'])
+                    + ['photo_url' => $invite->trainer->user->photoUrl(), 'packages' => GrowthController::packagesOf($invite->trainer)],
+            ]);
+    }
+
     public function acceptInvite(Request $request, string $token)
     {
         $client = Access::client($request->user());
@@ -74,7 +111,7 @@ class ClientController extends Controller
         unset($consent['consent']);
 
         return DB::transaction(function () use ($request, $token, $client, $consent) {
-            $invite = $this->usableInvite($token, true);
+            $invite = $this->inviteForAccept($token, $request->user()->email, true);
             abort_if($invite->email && $invite->email !== $request->user()->email, 403, 'This invitation was sent to a different email address.');
             $trainer = TrainerProfile::findOrFail($invite->trainer_id);
             abort_unless(Access::operational($trainer), 409, 'This trainer is not accepting trainees.');
@@ -199,7 +236,7 @@ class ClientController extends Controller
             'has_program' => $workouts->isNotEmpty(),
             'appointment' => Appointment::whereIn('relationship_id', $relIds)->whereIn('status', ['requested', 'confirmed'])
                 ->where('ends_at', '>=', now())->orderBy('starts_at')->first(),
-            'meal_plan' => \App\Models\Assignment::whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))
+            'meal_plan' => Assignment::whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))
                 ->where('status', 'active')->latest()->get()->flatMap(fn ($a) => collect($a->meals)->where('date', $today)->flatMap(fn ($m) => $m['items']))->values(),
             'meals_today' => Meal::where('client_id', $client->id)->whereDate('eaten_on', $today)->oldest()->get(),
             'needs_setup' => ! Measurement::where('client_id', $client->id)->exists() && ! Goal::where('client_id', $client->id)->exists(),
@@ -261,8 +298,8 @@ class ClientController extends Controller
         $saved = $this->recordSet($request, $workout, $rel, $exercise, $set);
         // A first set that was skipped already has its own alert.
         if (! $started && $saved->status === 'completed') {
-            \App\Domain\Lifecycle::once("workout:{$workout->id}:started", $rel->trainer->user_id,
-                \Illuminate\Support\Str::limit("{$request->user()->name} started a workout: {$workout->title}", 250),
+            Lifecycle::once("workout:{$workout->id}:started", $rel->trainer->user_id,
+                Str::limit("{$request->user()->name} started a workout: {$workout->title}", 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}", email: false);
         }
 
@@ -288,7 +325,7 @@ class ClientController extends Controller
         $expected = $data['expected_version'] ?? null;
         unset($data['expected_version']);
         // The device's clock is kept for sets logged offline, but never a time in the future.
-        $data['performed_at'] = min(now(), isset($data['performed_at']) ? \Illuminate\Support\Carbon::parse($data['performed_at'])->setTimezone(config('app.timezone')) : now());
+        $data['performed_at'] = min(now(), isset($data['performed_at']) ? Carbon::parse($data['performed_at'])->setTimezone(config('app.timezone')) : now());
 
         $saved = DB::transaction(function () use ($workout, $exercise, $set, $data, $expected) {
             $key = ['workout_id' => $workout->id, 'exercise_index' => $exercise, 'set_index' => $set];
@@ -309,8 +346,8 @@ class ClientController extends Controller
 
         // The trainer hears about the first skipped set straight away, once per workout.
         if ($data['status'] === 'skipped' && $request->user()->role === 'client') {
-            \App\Domain\Lifecycle::once("workout:{$workout->id}:set-skipped", $rel->trainer->user_id,
-                \Illuminate\Support\Str::limit("{$request->user()->name} skipped a set in: {$workout->title}", 250),
+            Lifecycle::once("workout:{$workout->id}:set-skipped", $rel->trainer->user_id,
+                Str::limit("{$request->user()->name} skipped a set in: {$workout->title}", 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
         }
 
@@ -344,9 +381,9 @@ class ClientController extends Controller
         $did = ['skipped' => 'skipped a workout', 'partial' => 'skipped part of a workout', 'completed' => 'completed a workout'][$status];
         if ($byTrainer) {
             Access::audit($request->user(), 'workout.finished_by_trainer', $workout);
-            Access::notify($rel->client->user_id, \Illuminate\Support\Str::limit("Your trainer logged your workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
+            Access::notify($rel->client->user_id, Str::limit("Your trainer logged your workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
         } else {
-            Access::notify($rel->trainer->user_id, \Illuminate\Support\Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
+            Access::notify($rel->trainer->user_id, Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
         }
         $earned = $status === 'completed' ? Points::workoutDone($rel, $workout->id) : 0;

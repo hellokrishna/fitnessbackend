@@ -10,6 +10,7 @@ use App\Models\Package;
 use App\Models\PromoCode;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
+use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Mail;
@@ -83,6 +84,9 @@ class GrowthController extends Controller
                     ."\n\nThe link is for this email address only and works for ".config('nexis.invite_ttl_days').' days.',
                     fn ($m) => $m->to($email)->replyTo($request->user()->email, $t->display_name)->subject("{$t->display_name} invited you to Nexis"));
                 $sent[] = $email;
+                if ($invitee = User::where('email', $email)->where('role', 'client')->first()) {
+                    Access::notify($invitee->id, "{$t->display_name} invited you to train", '/client/connection');
+                }
             } catch (\Throwable $e) {
                 report($e);
                 $invite->delete();

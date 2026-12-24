@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AdminController;
+use App\Http\Controllers\AdminPaymentController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\GrowthController;
@@ -46,8 +47,8 @@ Route::prefix('v1')->group(function () {
             Route::post('features/{feature}', [AdminController::class, 'globalFeature']);
             Route::get('plans', [AdminController::class, 'plans']);
             Route::post('plans/{plan?}', [AdminController::class, 'savePlan']);
-            Route::get('payments', [\App\Http\Controllers\AdminPaymentController::class, 'index']);
-            Route::get('client-proofs/{id}/file', [\App\Http\Controllers\AdminPaymentController::class, 'clientProof']);
+            Route::get('payments', [AdminPaymentController::class, 'index']);
+            Route::get('client-proofs/{id}/file', [AdminPaymentController::class, 'clientProof']);
             Route::get('invoices', [AdminController::class, 'invoices']);
             Route::get('invoices/{invoice}/proof', [AdminController::class, 'proof']);
             Route::post('invoices/{invoice}/review', [AdminController::class, 'reviewInvoice']);
@@ -91,6 +92,7 @@ Route::prefix('v1')->group(function () {
             Route::post('meals/{id}/feedback', [SharedController::class, 'mealFeedback']);
             Route::get('tracking', [TrainerController::class, 'tracking']);
             Route::get('starters', [TrainerController::class, 'starters']);
+            Route::post('starters/{type}/{key}', [TrainerController::class, 'copyStarter'])->whereIn('type', ['workout', 'diet']);
             Route::post('share', [TrainerController::class, 'share']);
             Route::get('packages', [TrainerController::class, 'packages']);
             Route::post('packages/{id?}', [TrainerController::class, 'savePackage']);
@@ -109,6 +111,7 @@ Route::prefix('v1')->group(function () {
             Route::post('connections', [ClientController::class, 'requestConnection']);
             Route::post('connections/{id}/consent', [ClientController::class, 'updateConsent']);
             Route::delete('connections/{id}', [ClientController::class, 'disconnect']);
+            Route::get('invitations', [ClientController::class, 'invitations']);
             Route::post('invitations/{token}/accept', [ClientController::class, 'acceptInvite']);
             Route::get('today', [ClientController::class, 'today']);
             Route::get('workouts', [ClientController::class, 'workouts']);

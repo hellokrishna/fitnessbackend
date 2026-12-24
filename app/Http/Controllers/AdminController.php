@@ -7,6 +7,7 @@ use App\Domain\Billing;
 use App\Domain\Entitlements\FeatureEvaluator;
 use App\Models\AuditEvent;
 use App\Models\CommissionEntry;
+use App\Models\CommissionStatement;
 use App\Models\Exercise;
 use App\Models\Feature;
 use App\Models\Food;
@@ -14,6 +15,7 @@ use App\Models\PlanFeature;
 use App\Models\PlatformInvoice;
 use App\Models\PlatformPlan;
 use App\Models\Relationship;
+use App\Models\SmartAiSubscription;
 use App\Models\TrainerFeatureOverride;
 use App\Models\TrainerProfile;
 use App\Models\User;
@@ -32,10 +34,10 @@ class AdminController extends Controller
             'active_connections' => Relationship::where('status', 'active')->count(),
             'invoices_to_review' => PlatformInvoice::where('status', 'submitted')->count(),
             'payments_to_review' => PlatformInvoice::where('status', 'submitted')->count()
-                + \App\Models\SmartAiSubscription::where('status', 'submitted')->count()
-                + \App\Models\CommissionStatement::where('status', 'submitted')->count(),
+                + SmartAiSubscription::where('status', 'submitted')->count()
+                + CommissionStatement::where('status', 'submitted')->count(),
             // Approved payments only; a subscription that was later ended early was still paid for.
-            'smart_ai_receipts_minor' => (int) \App\Models\SmartAiSubscription::whereIn('status', ['active', 'ended'])->sum('amount_minor'),
+            'smart_ai_receipts_minor' => (int) SmartAiSubscription::whereIn('status', ['active', 'ended'])->sum('amount_minor'),
             'platform_receipts_minor' => (int) PlatformInvoice::where('status', 'paid')->sum('amount_minor'),
             'commission_accrued_minor' => (int) CommissionEntry::where('status', 'accrued')->sum('amount_minor'),
         ];
@@ -192,10 +194,22 @@ class AdminController extends Controller
         $model = $type === 'foods' ? Food::class : Exercise::class;
         $owner = $type === 'foods' ? 'owner_user_id' : 'trainer_id';
 
-        return $model::whereNull($owner)
+        $page = $model::query()
+            ->when($type === 'foods', fn ($query) => $query->where(fn ($w) => $w->whereNull('owner_user_id')
+                ->orWhereIn('owner_user_id', User::where('role', 'trainer')->select('id'))), fn ($query) => $query->whereNull($owner))
             ->when($request->filled('q'), fn ($query) => $query->where('name', 'like', '%'.$request->string('q').'%'))
             ->when($request->filled('category'), fn ($query) => $query->where('category', $request->category))
             ->orderBy('name')->paginate(100);
+        if ($type === 'foods') {
+            $owners = User::whereIn('id', $page->getCollection()->pluck('owner_user_id')->filter()->unique())->pluck('name', 'id');
+            $page->getCollection()->transform(function (Food $food) use ($owners) {
+                $food->setAttribute('created_by', $food->owner_user_id ? ($owners[$food->owner_user_id] ?? 'Trainer') : null);
+
+                return $food;
+            });
+        }
+
+        return $page;
     }
 
     public function saveCatalog(Request $request, string $type, ?string $id = null)
@@ -203,9 +217,20 @@ class AdminController extends Controller
         [$model, $owner, $rules] = $type === 'foods'
             ? [Food::class, 'owner_user_id', CatalogRules::food()]
             : [Exercise::class, 'trainer_id', CatalogRules::exercise()];
-        $data = $request->validate($rules + ['status' => 'required|in:draft,published,archived']);
-        $item = $id ? $model::whereNull($owner)->findOrFail($id) : new $model;
-        $item->fill($data)->save();
+        $data = $request->validate($rules + ['status' => 'required|in:draft,published,archived']
+            + ($type === 'foods' ? ['share' => 'sometimes|boolean'] : []));
+        $share = $type === 'foods' && $request->boolean('share');
+        unset($data['share']);
+        $item = $id
+            ? ($type === 'foods'
+                ? Food::where(fn ($q) => $q->whereNull('owner_user_id')->orWhereIn('owner_user_id', User::where('role', 'trainer')->select('id')))->findOrFail($id)
+                : $model::whereNull($owner)->findOrFail($id))
+            : new $model;
+        $item->fill($data);
+        if ($share) {
+            $item->owner_user_id = null;
+        }
+        $item->save();
         Access::audit($request->user(), "catalog.$type.saved", $item);
 
         return $item;

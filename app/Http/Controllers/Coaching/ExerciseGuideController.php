@@ -44,7 +44,8 @@ class ExerciseGuideController extends Controller
             'form_tips' => 'nullable|string|max:3000',
             'mistakes' => 'nullable|string|max:3000',
             'video_url' => 'nullable|url:https|max:500',
-            'video' => 'nullable|file|mimetypes:video/mp4,video/quicktime,video/webm|max:51200',
+            // mimes checks the file itself, and still accepts phone recordings whose type arrives blank.
+            'video' => 'nullable|file|mimes:mp4,mov,m4v,webm|max:51200',
             'remove_video' => 'nullable|boolean',
         ]);
 

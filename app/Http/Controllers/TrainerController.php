@@ -3,7 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Domain\Access;
+use App\Domain\Account\ProofAlert;
 use App\Domain\Coaching;
+use App\Domain\Entitlements\FeatureEvaluator;
+use App\Domain\Points;
+use App\Domain\StarterTemplates;
+use App\Http\Controllers\Coaching\GuidanceController;
 use App\Models\Appointment;
 use App\Models\Assignment;
 use App\Models\AvailabilityRule;
@@ -14,7 +19,10 @@ use App\Models\CommissionEntry;
 use App\Models\Exercise;
 use App\Models\Goal;
 use App\Models\Invitation;
+use App\Models\Machine;
 use App\Models\Meal;
+use App\Models\MealTemplate;
+use App\Models\MealTemplateAssignment;
 use App\Models\Measurement;
 use App\Models\Package;
 use App\Models\PaymentMethod;
@@ -25,11 +33,14 @@ use App\Models\Program;
 use App\Models\Relationship;
 use App\Models\TrainerNote;
 use App\Models\TrainerSubscription;
+use App\Models\User;
 use App\Models\Workout;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 
 class TrainerController extends Controller
 {
@@ -85,7 +96,7 @@ class TrainerController extends Controller
             if ($open = PlatformInvoice::where('trainer_id', $trainer->id)->whereIn('status', ['issued', 'submitted'])->lockForUpdate()->first()) {
                 abort_if($open->status === 'submitted', 409, 'A payment is already awaiting review.');
                 $open->update(['status' => 'void']);
-                \App\Domain\Points::release($trainer->id, $open->id);
+                Points::release($trainer->id, $open->id);
                 TrainerSubscription::whereKey($open->subscription_id)->update(['state' => 'cancelled']);
             }
             $firstTime = ! PlatformInvoice::where('trainer_id', $trainer->id)->where('status', 'paid')->exists();
@@ -107,7 +118,7 @@ class TrainerController extends Controller
         $trainer = Access::trainer($request->user(), false);
         $invoice = PlatformInvoice::where('trainer_id', $trainer->id)->whereNotNull('proof_path')->findOrFail($id);
 
-        return \Illuminate\Support\Facades\Storage::disk('local')->response($invoice->proof_path);
+        return Storage::disk('local')->response($invoice->proof_path);
     }
 
     public function platformProof(Request $request, string $id)
@@ -124,7 +135,7 @@ class TrainerController extends Controller
 
             return $invoice;
         });
-        \App\Domain\Account\ProofAlert::send($request->user(), "Plan invoice {$invoice->number}", '/admin/invoices', $invoice->amount_minor, $invoice->currency, $invoice->reference, $invoice->proof_path);
+        ProofAlert::send($request->user(), "Plan invoice {$invoice->number}", '/admin/invoices', $invoice->amount_minor, $invoice->currency, $invoice->reference, $invoice->proof_path);
 
         return $invoice;
     }
@@ -181,7 +192,7 @@ class TrainerController extends Controller
             'gender' => $rel->share_progress ? $client->gender : null,
             'sessions' => Appointment::where('relationship_id', $rel->id)->whereIn('status', ['requested', 'confirmed'])
                 ->where('ends_at', '>=', now())->orderBy('starts_at')->limit(5)->get(),
-            'meal_guidance' => \App\Models\MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->latest()->get(),
+            'meal_guidance' => MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->latest()->get(),
             'preferences' => $client->preferences,
             'limitations' => $rel->share_limitations ? $client->limitations : null,
             'workouts' => Workout::with('logs')->where('relationship_id', $rel->id)->orderByDesc('scheduled_date')->limit(40)->get(),
@@ -224,7 +235,8 @@ class TrainerController extends Controller
 
     public function invitations(Request $request)
     {
-        return Invitation::where('trainer_id', Access::trainer($request->user())->id)->latest()->limit(50)->get();
+        return Invitation::where('trainer_id', Access::trainer($request->user())->id)->latest()->limit(50)->get()
+            ->map(fn (Invitation $invite) => $invite->toArray() + ['status' => $invite->status()]);
     }
 
     public function invite(Request $request)
@@ -232,12 +244,16 @@ class TrainerController extends Controller
         $t = Access::trainer($request->user());
         $data = $request->validate(['email' => 'nullable|email', 'reusable' => 'boolean']);
         $token = Str::random(48); // only the digest is stored
+        $email = isset($data['email']) ? Str::lower($data['email']) : null;
         $invite = Invitation::create([
-            'trainer_id' => $t->id, 'token_hash' => hash('sha256', $token), 'email' => isset($data['email']) ? Str::lower($data['email']) : null,
-            'reusable' => empty($data['email']) && ($data['reusable'] ?? false), 'expires_at' => now()->addDays(config('nexis.invite_ttl_days')),
+            'trainer_id' => $t->id, 'token_hash' => hash('sha256', $token), 'email' => $email,
+            'reusable' => empty($email) && ($data['reusable'] ?? false), 'expires_at' => now()->addDays(config('nexis.invite_ttl_days')),
         ]);
+        if ($email && $invitee = User::where('email', $email)->where('role', 'client')->first()) {
+            Access::notify($invitee->id, "{$t->display_name} invited you to train", '/client/connection');
+        }
 
-        return ['invitation' => $invite, 'url' => config('nexis.frontend_url')."/invite/$token", 'code' => $t->id];
+        return ['invitation' => $invite->toArray() + ['status' => $invite->status()], 'url' => config('nexis.frontend_url')."/invite/$token", 'code' => $t->id];
     }
 
     public function revokeInvite(Request $request, string $id)
@@ -262,8 +278,21 @@ class TrainerController extends Controller
     public function saveExercise(Request $request)
     {
         $t = Access::trainer($request->user());
+        $data = $request->validate(CatalogRules::exercise() + ['machine_id' => 'nullable|string']);
+        $machineId = $data['machine_id'] ?? null;
+        unset($data['machine_id']);
+        $exercise = Exercise::create($data + ['trainer_id' => $t->id]);
+        if ($machineId) {
+            $machine = Machine::where('status', 'published')
+                ->where(fn ($q) => $q->whereNull('trainer_id')->orWhere('trainer_id', $t->id))
+                ->findOrFail($machineId);
+            $machine->exercises()->syncWithoutDetaching([$exercise->id]);
+            if (! $exercise->equipment) {
+                $exercise->update(['equipment' => $machine->name]);
+            }
+        }
 
-        return Exercise::create($request->validate(CatalogRules::exercise()) + ['trainer_id' => $t->id]);
+        return $exercise->fresh();
     }
 
     public function programs(Request $request)
@@ -281,7 +310,7 @@ class TrainerController extends Controller
             'days.*.exercises' => 'present|array|max:20',
             // Each day can carry the trainer's meal plan, also on rest days with no exercises.
             'days.*.meals' => 'nullable|array|max:8', 'days.*.meals.*.meal' => 'required|in:breakfast,lunch,snack,dinner,other',
-            'days.*.meals.*.text' => 'required|string|max:500', 'days.*.meals.*.kcal' => 'nullable|integer|between:0,5000',
+            'days.*.meals.*.text' => 'required|string|max:1500', 'days.*.meals.*.kcal' => 'nullable|integer|between:0,5000',
             'days.*.exercises.*.muscle' => 'nullable|string|max:80',
             'days.*.exercises.*.exercise_id' => 'required|string',
             'days.*.exercises.*.sets' => 'required|integer|between:1,12',
@@ -292,6 +321,12 @@ class TrainerController extends Controller
             'days.*.exercises.*.distance_meters' => 'nullable|integer|between:1,500000',
             'days.*.exercises.*.rest_seconds' => 'nullable|integer|between:0,900',
             'days.*.exercises.*.notes' => 'nullable|string|max:500',
+            'days.*.exercises.*.machine_id' => 'nullable|string',
+            'days.*.exercises.*.set_targets' => 'nullable|array|max:12',
+            'days.*.exercises.*.set_targets.*.reps' => 'nullable|string|max:20',
+            'days.*.exercises.*.set_targets.*.load' => 'nullable|numeric|between:0,1000',
+            'days.*.exercises.*.set_targets.*.duration_seconds' => 'nullable|integer|between:1,36000',
+            'days.*.exercises.*.set_targets.*.distance_meters' => 'nullable|integer|between:1,500000',
         ]);
 
         foreach ($data['days'] as $i => $day) {
@@ -304,12 +339,20 @@ class TrainerController extends Controller
         $catalog = Exercise::whereIn('id', $ids)->where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))
             ->where('status', 'published')->get()->keyBy('id');
         abort_if($catalog->count() !== $ids->count(), 422, 'A selected exercise is unavailable.');
-        $data['days'] = collect($data['days'])->sortBy('day_offset')->values()->map(function ($day) use ($catalog) {
-            $day['exercises'] = array_map(function ($e) use ($catalog) {
+        $machineIds = collect($data['days'])->pluck('exercises.*.machine_id')->flatten()->filter()->unique();
+        $machines = Machine::whereIn('id', $machineIds)->where('status', 'published')
+            ->where(fn ($w) => $w->whereNull('trainer_id')->orWhere('trainer_id', $t->id))->get()->keyBy('id');
+        abort_if($machines->count() !== $machineIds->count(), 422, 'A selected machine is unavailable.');
+        $data['days'] = collect($data['days'])->sortBy('day_offset')->values()->map(function ($day) use ($catalog, $machines) {
+            $day['exercises'] = array_map(function ($e) use ($catalog, $machines) {
                 $item = $catalog[$e['exercise_id']];
                 $e['muscle'] = ($e['muscle'] ?? null) ?: $item->muscle_group;
+                $copied = $e + $item->only(['name', 'tracking_type', 'instructions', 'media_url', 'equipment']);
+                if (! empty($e['machine_id'])) {
+                    $copied['equipment'] = $machines[$e['machine_id']]->name;
+                }
 
-                return $e + $item->only(['name', 'tracking_type', 'instructions', 'media_url', 'equipment']);
+                return Coaching::syncSetTargets($copied);
             }, $day['exercises']);
 
             return $day;
@@ -329,10 +372,18 @@ class TrainerController extends Controller
     {
         $t = Access::trainer($request->user());
         $program = Program::where('trainer_id', $t->id)->findOrFail($id);
-        $data = $request->validate(['relationship_id' => 'required|string', 'start_date' => 'required|date|after_or_equal:yesterday']);
+        $data = $request->validate([
+            'relationship_id' => 'required|string', 'start_date' => 'required|date|after_or_equal:yesterday',
+            'days' => 'nullable|array', 'days.*.day_offset' => 'required|integer|between:0,365',
+            'days.*.exercises' => 'required|array', 'days.*.exercises.*.sets' => 'required|integer|between:1,12',
+            'days.*.exercises.*.reps' => 'nullable|string|max:20', 'days.*.exercises.*.load' => 'nullable|numeric|between:0,1000',
+            'days.*.exercises.*.set_targets' => 'nullable|array|max:12',
+            'days.*.exercises.*.set_targets.*.reps' => 'nullable|string|max:20',
+            'days.*.exercises.*.set_targets.*.load' => 'nullable|numeric|between:0,1000',
+        ]);
         $rel = Access::relationship($request->user(), $data['relationship_id'], true);
 
-        return Coaching::assign($program, $rel, Carbon::parse($data['start_date']));
+        return Coaching::assign($program, $rel, Carbon::parse($data['start_date']), $data['days'] ?? null);
     }
 
     public function workoutAction(Request $request, string $id)
@@ -344,6 +395,9 @@ class TrainerController extends Controller
             'date' => 'required_if:action,reschedule|nullable|date|after_or_equal:today',
             'exercises' => 'required_if:action,targets|array', 'exercises.*.sets' => 'required|integer|between:1,12',
             'exercises.*.reps' => 'nullable|string|max:20', 'exercises.*.load' => 'nullable|numeric|between:0,1000',
+            'exercises.*.set_targets' => 'nullable|array|max:12',
+            'exercises.*.set_targets.*.reps' => 'nullable|string|max:20',
+            'exercises.*.set_targets.*.load' => 'nullable|numeric|between:0,1000',
         ]);
         $finished = in_array($workout->status, ['completed', 'partial']);
         abort_if($finished && $data['action'] !== 'review', 409, 'Completed results cannot be changed.');
@@ -365,24 +419,26 @@ class TrainerController extends Controller
     /** New sets / reps / load per exercise, in order. Sets already logged cannot be removed. */
     private function retarget(Workout $workout, array $targets): array
     {
-        abort_unless(count($targets) === count($workout->exercises), 422, 'This workout has changed. Reload and try again.');
-
-        return collect($workout->exercises)->map(function ($exercise, $i) use ($workout, $targets) {
-            $new = $targets[$i];
-            $logged = $workout->logs()->where('exercise_index', $i)->max('set_index');
-            abort_if($logged !== null && $new['sets'] <= $logged, 422, "{$exercise['name']} already has ".($logged + 1).' sets logged.');
-            $reps = $new['reps'] ?? null;
-            $load = $new['load'] ?? null;
-            $changed = $reps !== ($exercise['reps'] ?? null) || $load != ($exercise['load'] ?? null);
-
-            return array_merge($exercise, ['sets' => (int) $new['sets'], 'reps' => $reps, 'load' => $load],
-                $changed ? ['adjusted' => true] : []);
-        })->all();
+        return Coaching::withTargets($workout->exercises, $targets, $workout);
     }
 
     public function starters()
     {
-        return \App\Domain\StarterTemplates::all();
+        return StarterTemplates::all();
+    }
+
+    /** Copies a ready-made plan into the trainer's own list so they can edit it before sending. */
+    public function copyStarter(Request $request, string $type, string $key)
+    {
+        $t = Access::trainer($request->user());
+        abort_unless(in_array($type, ['workout', 'diet'], true), 404);
+        if ($type === 'diet') {
+            app(FeatureEvaluator::class)->require($t, 'nutrition.meal_templates');
+
+            return StarterTemplates::diet($t, $key);
+        }
+
+        return StarterTemplates::program($t, $key);
     }
 
     /** Sends one workout plan and/or one diet plan to several clients at once. */
@@ -395,29 +451,35 @@ class TrainerController extends Controller
             'meal_template_id' => 'nullable|string', 'starter_diet' => 'nullable|string',
             'start_date' => 'required_with:program_id,starter_workout|nullable|date|after_or_equal:yesterday',
             'note' => 'nullable|string|max:500',
+            'days' => 'nullable|array', 'days.*.day_offset' => 'required|integer|between:0,365',
+            'days.*.exercises' => 'required|array', 'days.*.exercises.*.sets' => 'required|integer|between:1,12',
+            'days.*.exercises.*.reps' => 'nullable|string|max:20', 'days.*.exercises.*.load' => 'nullable|numeric|between:0,1000',
+            'days.*.exercises.*.set_targets' => 'nullable|array|max:12',
+            'days.*.exercises.*.set_targets.*.reps' => 'nullable|string|max:20',
+            'days.*.exercises.*.set_targets.*.load' => 'nullable|numeric|between:0,1000',
         ]);
         $workout = ! empty($data['program_id']) || ! empty($data['starter_workout']);
         $diet = ! empty($data['meal_template_id']) || ! empty($data['starter_diet']);
         abort_unless($workout || $diet, 422, 'Choose a workout plan or a diet plan.');
         if ($diet) {
-            app(\App\Domain\Entitlements\FeatureEvaluator::class)->require($t, 'nutrition.meal_templates');
+            app(FeatureEvaluator::class)->require($t, 'nutrition.meal_templates');
         }
         // Every client is checked before anything is sent.
         $rels = array_map(fn ($id) => Access::relationship($request->user(), $id, true), $data['relationship_ids']);
 
-        return \Illuminate\Support\Facades\DB::transaction(function () use ($request, $t, $data, $rels, $workout, $diet) {
+        return DB::transaction(function () use ($request, $t, $data, $rels, $workout, $diet) {
             $program = ! $workout ? null : (! empty($data['program_id'])
                 ? Program::where('trainer_id', $t->id)->findOrFail($data['program_id'])
-                : \App\Domain\StarterTemplates::program($t, $data['starter_workout']));
+                : StarterTemplates::program($t, $data['starter_workout']));
             $template = ! $diet ? null : (! empty($data['meal_template_id'])
-                ? \App\Models\MealTemplate::where('trainer_id', $t->id)->findOrFail($data['meal_template_id'])
-                : \App\Domain\StarterTemplates::diet($t, $data['starter_diet']));
+                ? MealTemplate::where('trainer_id', $t->id)->findOrFail($data['meal_template_id'])
+                : StarterTemplates::diet($t, $data['starter_diet']));
             foreach ($rels as $rel) {
                 if ($program) {
-                    Coaching::assign($program, $rel, Carbon::parse($data['start_date']));
+                    Coaching::assign($program, $rel, Carbon::parse($data['start_date']), $data['days'] ?? null);
                 }
                 if ($template) {
-                    \App\Http\Controllers\Coaching\GuidanceController::give($request->user(), $template, $rel, $data['note'] ?? null);
+                    GuidanceController::give($request->user(), $template, $rel, $data['note'] ?? null);
                 }
             }
 
@@ -438,8 +500,8 @@ class TrainerController extends Controller
 
             return [
                 'id' => $rel->id, 'name' => $rel->client->user->name,
-                'programs' => \App\Models\Assignment::where('relationship_id', $rel->id)->where('status', 'active')->pluck('name'),
-                'diets' => \App\Models\MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->get()->map(fn ($a) => $a->snapshot['name']),
+                'programs' => Assignment::where('relationship_id', $rel->id)->where('status', 'active')->pluck('name'),
+                'diets' => MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->get()->map(fn ($a) => $a->snapshot['name']),
                 'planned' => $workouts->count(),
                 'done' => $workouts->whereIn('status', ['completed', 'partial'])->count(),
                 'skipped' => $workouts->where('status', 'skipped')->count(),
@@ -447,7 +509,7 @@ class TrainerController extends Controller
                 'missed' => $workouts->filter(fn ($w) => $w->status === 'missed'
                     || (in_array($w->status, ['scheduled', 'in_progress']) && $w->scheduled_date->toDateString() < $today))->count(),
                 'meal_days' => $rel->share_nutrition
-                    ? \App\Models\Meal::where('client_id', $rel->client_id)->whereDate('eaten_on', '>=', $from)->whereDate('eaten_on', '<=', $today)
+                    ? Meal::where('client_id', $rel->client_id)->whereDate('eaten_on', '>=', $from)->whereDate('eaten_on', '<=', $today)
                         ->pluck('eaten_on')->map(fn ($d) => substr((string) $d, 0, 10))->unique()->count()
                     : null,
             ];
@@ -467,8 +529,8 @@ class TrainerController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:100', 'description' => 'nullable|string|max:2000', 'price_minor' => 'required|integer|min:100',
             'session_count' => 'required|integer|between:0,1000', 'validity_days' => 'required|integer|between:1,1095', 'is_active' => 'boolean', 'ai_food' => 'boolean',
-            'program_id' => ['nullable', 'string', \Illuminate\Validation\Rule::exists('programs', 'id')->where('trainer_id', $t->id)],
-            'meal_template_id' => ['nullable', 'string', \Illuminate\Validation\Rule::exists('meal_templates', 'id')->where('trainer_id', $t->id)],
+            'program_id' => ['nullable', 'string', Rule::exists('programs', 'id')->where('trainer_id', $t->id)],
+            'meal_template_id' => ['nullable', 'string', Rule::exists('meal_templates', 'id')->where('trainer_id', $t->id)],
         ]);
         if ($id) {
             return tap(Package::where('trainer_id', $t->id)->findOrFail($id))->update($data);

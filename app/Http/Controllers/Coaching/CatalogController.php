@@ -11,6 +11,7 @@ use App\Models\ExerciseGuide;
 use App\Models\Food;
 use App\Models\Machine;
 use App\Models\Program;
+use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
@@ -21,7 +22,7 @@ class CatalogController extends Controller
 {
     private const MODELS = ['exercises' => Exercise::class, 'machines' => Machine::class, 'foods' => Food::class];
 
-    private const OWNERS = ['exercises' => 'trainer_id', 'foods' => 'owner_user_id'];
+    private const OWNERS = ['exercises' => 'trainer_id', 'machines' => 'trainer_id', 'foods' => 'owner_user_id'];
 
     /** Public so plain <img> tags work; catalog pictures hold nothing personal. */
     public function image(Request $request, string $type, string $id)
@@ -43,6 +44,11 @@ class CatalogController extends Controller
     private function global(string $type, string $id)
     {
         $model = self::MODELS[$type];
+        // Super Admin can manage shared catalog items and foods a trainer created.
+        if ($type === 'foods') {
+            return Food::query()->where(fn ($q) => $q->whereNull('owner_user_id')
+                ->orWhereIn('owner_user_id', User::where('role', 'trainer')->select('id')))->findOrFail($id);
+        }
 
         return isset(self::OWNERS[$type]) ? $model::whereNull(self::OWNERS[$type])->findOrFail($id) : $model::findOrFail($id);
     }
@@ -101,7 +107,10 @@ class CatalogController extends Controller
     {
         $counts = [];
         foreach (self::MODELS as $type => $model) {
-            $counts[$type] = $model::whereNotNull('category')->when(isset(self::OWNERS[$type]), fn ($q) => $q->whereNull(self::OWNERS[$type]))
+            $counts[$type] = $model::whereNotNull('category')
+                ->when($type === 'foods', fn ($q) => $q->where(fn ($w) => $w->whereNull('owner_user_id')
+                    ->orWhereIn('owner_user_id', User::where('role', 'trainer')->select('id'))))
+                ->when($type !== 'foods' && isset(self::OWNERS[$type]), fn ($q) => $q->whereNull(self::OWNERS[$type]))
                 ->selectRaw('lower(category) as name, count(*) as total')->groupByRaw('lower(category)')->pluck('total', 'name');
         }
 
@@ -142,8 +151,60 @@ class CatalogController extends Controller
 
     public function foods(Request $request)
     {
+        $user = $request->user();
+        Access::trainer($user);
+
+        return Food::where('status', 'published')
+            ->where(fn ($q) => $q->whereNull('owner_user_id')->orWhere('owner_user_id', $user->id))
+            ->orderBy('name')->limit(1000)->get();
+    }
+
+    public function foodCategories(Request $request)
+    {
         Access::trainer($request->user());
 
-        return Food::whereNull('owner_user_id')->where('status', 'published')->orderBy('name')->limit(1000)->get();
+        return CatalogCategory::where('type', 'foods')->orderBy('name')->pluck('name');
+    }
+
+    /** A trainer can add a food type; Super Admin still manages the list. */
+    public function saveFoodCategory(Request $request)
+    {
+        Access::trainer($request->user());
+        $name = $this->foodType($request->validate(['name' => 'required|string|max:60'])['name']);
+        Access::audit($request->user(), 'catalog.foods.category_saved', null, ['name' => $name]);
+
+        return ['name' => $name];
+    }
+
+    /** A private food the trainer can name, with no picture required. Super Admin can add a photo later. */
+    public function saveFood(Request $request)
+    {
+        $user = $request->user();
+        Access::trainer($user);
+        $data = $request->validate([
+            'name' => 'required|string|max:120', 'serving_label' => 'required|string|max:60',
+            'kcal' => 'nullable|numeric|between:0,5000', 'protein_g' => 'nullable|numeric|between:0,500',
+            'carbs_g' => 'nullable|numeric|between:0,1000', 'fat_g' => 'nullable|numeric|between:0,500',
+            'category' => 'nullable|string|max:60',
+        ]);
+        $data['category'] = $this->foodType($data['category'] ?? null);
+        $food = Food::create($data + [
+            'owner_user_id' => $user->id, 'source' => 'Entered by trainer', 'status' => 'published',
+        ]);
+        Access::audit($user, 'catalog.foods.trainer_created', $food);
+
+        return $food;
+    }
+
+    /** Reuses an existing food type or creates the new name the trainer typed. */
+    private function foodType(?string $name): ?string
+    {
+        $name = trim((string) $name);
+        if ($name === '') {
+            return null;
+        }
+        $found = CatalogCategory::where('type', 'foods')->whereRaw('lower(name) = ?', [Str::lower($name)])->first();
+
+        return $found?->name ?? CatalogCategory::create(['type' => 'foods', 'name' => $name])->name;
     }
 }

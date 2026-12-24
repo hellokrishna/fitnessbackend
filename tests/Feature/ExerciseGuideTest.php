@@ -76,6 +76,17 @@ class ExerciseGuideTest extends TestCase
         $this->assertEmpty(Storage::disk('local')->allFiles('guides'));
     }
 
+    public function test_a_phone_video_saved_as_mov_is_accepted(): void
+    {
+        Storage::fake('local');
+        [$trainer] = $this->trainer();
+        $exercise = Exercise::first();
+
+        $this->as($trainer)->post("/api/v1/trainer/guides/{$exercise->id}", [
+            'video' => UploadedFile::fake()->create('squat.mov', 800, 'video/quicktime'),
+        ], ['Accept' => 'application/json'])->assertSuccessful()->assertJsonPath('has_video', true);
+    }
+
     /** @return array{User, TrainerProfile} */
     private function trainer(): array
     {

@@ -73,4 +73,57 @@ class ShareTest extends TestCase
         $this->assertSame(['Full body, 3 days a week'], $row['programs']);
         $this->assertSame(['Balanced eating'], $row['diets']);
     }
+
+    public function test_a_trainer_can_copy_a_ready_made_plan_to_edit(): void
+    {
+        $this->seed();
+        $trainer = $this->trainer('Tara');
+        $this->actingAs($trainer->user);
+
+        $workout = $this->postJson('/api/v1/trainer/starters/workout/full-body')->assertSuccessful()->json();
+        $this->assertSame('Full body, 3 days a week', $workout['name']);
+        $this->assertNotEmpty($workout['days']);
+        $this->assertSame(10, $workout['days'][0]['exercises'][0]['load']);
+        $this->assertSame('10-12', $workout['days'][0]['exercises'][0]['reps']);
+        $again = $this->postJson('/api/v1/trainer/starters/workout/full-body')->assertSuccessful()->json();
+        $this->assertSame($workout['id'], $again['id']);
+
+        $diet = $this->postJson('/api/v1/trainer/starters/diet/balanced')->assertSuccessful()->json();
+        $this->assertSame('Balanced eating', $diet['name']);
+        $this->assertCount(4, $diet['sections']);
+        $this->postJson('/api/v1/trainer/starters/diet/balanced')->assertSuccessful()->assertJsonPath('id', $diet['id']);
+
+        $this->assertSame(1, Program::count());
+        $this->assertSame(1, MealTemplate::count());
+        $this->postJson('/api/v1/trainer/starters/workout/unknown')->assertStatus(422);
+        $this->postJson('/api/v1/trainer/starters/other/full-body')->assertNotFound();
+    }
+
+    public function test_a_trainer_can_set_reps_and_weights_for_one_trainee(): void
+    {
+        $this->seed();
+        $trainer = $this->trainer('Tara');
+        $ram = $this->client('Ram', $trainer);
+        $this->actingAs($trainer->user);
+        $program = $this->postJson('/api/v1/trainer/starters/workout/full-body')->assertSuccessful()->json();
+        $days = collect($program['days'])->map(fn ($day) => [
+            'day_offset' => $day['day_offset'],
+            'exercises' => collect($day['exercises'])->map(fn ($e) => [
+                'sets' => $e['sets'], 'reps' => $e['reps'] ?? null, 'load' => ($e['name'] ?? '') === 'Goblet squat' ? 16 : ($e['load'] ?? null),
+            ])->all(),
+        ])->all();
+
+        $this->postJson("/api/v1/trainer/programs/{$program['id']}/assign", [
+            'relationship_id' => $ram->id, 'start_date' => now()->toDateString(), 'days' => $days,
+        ])->assertSuccessful();
+
+        $workout = Workout::where('client_id', $ram->client_id)->orderBy('scheduled_date')->firstOrFail();
+        $this->assertSame(16, collect($workout->exercises)->firstWhere('name', 'Goblet squat')['load']);
+        $this->assertSame(10, Program::find($program['id'])->days[0]['exercises'][0]['load']);
+
+        $days[0]['exercises'][0]['load'] = 18;
+        $assignment = Assignment::where('relationship_id', $ram->id)->firstOrFail();
+        $this->postJson("/api/v1/trainer/assignments/{$assignment->id}", ['action' => 'customize', 'days' => $days])->assertOk();
+        $this->assertSame(18, collect($workout->fresh()->exercises)->firstWhere('name', 'Goblet squat')['load']);
+    }
 }

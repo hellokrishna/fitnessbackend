@@ -26,7 +26,7 @@ class MachineController extends Controller
     public function index()
     {
         return [
-            'machines' => Machine::with('exercises:id,name,image_path')->orderBy('name')->get(),
+            'machines' => Machine::with('exercises:id,name,image_path')->whereNull('trainer_id')->orderBy('name')->get(),
             'exercises' => Exercise::whereNull('trainer_id')->where('status', 'published')->orderBy('name')->get(['id', 'name']),
         ];
     }
@@ -42,8 +42,8 @@ class MachineController extends Controller
         $ids = $data['exercise_ids'];
         unset($data['exercise_ids']);
         abort_if(Exercise::whereIn('id', $ids)->whereNull('trainer_id')->count() !== count($ids), 422, 'Only global exercises can be mapped to a machine.');
-        $machine = $id ? Machine::findOrFail($id) : new Machine;
-        abort_if(Machine::where('name', $data['name'])->where('brand', $data['brand'] ?? null)->where('model', $data['model'] ?? null)
+        $machine = $id ? Machine::whereNull('trainer_id')->findOrFail($id) : new Machine;
+        abort_if(Machine::whereNull('trainer_id')->where('name', $data['name'])->where('brand', $data['brand'] ?? null)->where('model', $data['model'] ?? null)
             ->when($id, fn ($q) => $q->whereKeyNot($id))->exists(), 422, 'A machine with this name, brand and model already exists.');
 
         DB::transaction(function () use ($machine, $data, $ids, $request) {
@@ -57,9 +57,37 @@ class MachineController extends Controller
 
     public function trainerIndex(Request $request)
     {
-        Access::trainer($request->user());
+        $trainer = Access::trainer($request->user());
 
-        return Machine::with('exercises:id,name')->where('status', 'published')->orderBy('name')->get();
+        return Machine::with('exercises:id,name')->where('status', 'published')
+            ->where(fn ($q) => $q->whereNull('trainer_id')->orWhere('trainer_id', $trainer->id))
+            ->orderBy('name')->get();
+    }
+
+    /** A private machine the trainer can name themselves, then attach catalog or custom exercises. */
+    public function trainerSave(Request $request)
+    {
+        $trainer = Access::trainer($request->user());
+        $data = $request->validate([
+            'name' => 'required|string|max:120',
+            'category' => 'nullable|string|max:60',
+            'exercise_ids' => 'nullable|array|max:100',
+            'exercise_ids.*' => 'string|distinct',
+        ]);
+        $ids = $data['exercise_ids'] ?? [];
+        abort_if($ids && Exercise::whereIn('id', $ids)->where(fn ($q) => $q->whereNull('trainer_id')->orWhere('trainer_id', $trainer->id))
+            ->where('status', 'published')->count() !== count($ids), 422, 'A selected exercise is unavailable.');
+        abort_if(Machine::where('trainer_id', $trainer->id)->where('name', $data['name'])->exists(), 422, 'You already have a machine with this name.');
+
+        $machine = Machine::create([
+            'trainer_id' => $trainer->id, 'name' => $data['name'], 'category' => $data['category'] ?? null, 'status' => 'published',
+        ]);
+        if ($ids) {
+            $machine->exercises()->sync($ids);
+        }
+        Access::audit($request->user(), 'machine.saved', $machine, ['status' => $machine->status]);
+
+        return $machine->load('exercises:id,name');
     }
 
     private function key(string $type, array $row): string

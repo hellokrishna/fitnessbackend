@@ -10,8 +10,8 @@ use App\Models\Food;
 use App\Models\MealTemplate;
 use App\Models\MealTemplateAssignment;
 use App\Models\Relationship;
-use App\Models\User;
 use App\Models\TrainerProfile;
+use App\Models\User;
 use Illuminate\Http\Request;
 
 /** Trainer meal guidance templates. Assigned copies are snapshots, so later edits never rewrite what a client was given. */
@@ -33,7 +33,9 @@ class GuidanceController extends Controller
 
         return [
             'templates' => MealTemplate::where('trainer_id', $trainer->id)->orderBy('name')->get(),
-            'foods' => Food::whereNull('owner_user_id')->where('status', 'published')->orderBy('name')->limit(500)->get(['id', 'name', 'serving_label', 'category', 'kcal', 'image_path']),
+            'foods' => Food::where('status', 'published')
+                ->where(fn ($q) => $q->whereNull('owner_user_id')->orWhere('owner_user_id', $request->user()->id))
+                ->orderBy('name')->limit(500)->get(['id', 'name', 'serving_label', 'category', 'kcal', 'image_path']),
             'assignments' => MealTemplateAssignment::where('status', 'active')
                 ->whereIn('relationship_id', Relationship::where('trainer_id', $trainer->id)->where('status', 'active')->select('id'))->latest()->get(),
         ];
@@ -49,7 +51,9 @@ class GuidanceController extends Controller
             'sections.*.food_ids' => 'nullable|array|max:15', 'sections.*.food_ids.*' => 'string',
         ]);
         $ids = collect($data['sections'])->pluck('food_ids')->flatten()->filter()->unique();
-        $foods = Food::whereIn('id', $ids)->whereNull('owner_user_id')->where('status', 'published')->get()->keyBy('id');
+        $foods = Food::whereIn('id', $ids)->where('status', 'published')
+            ->where(fn ($q) => $q->whereNull('owner_user_id')->orWhere('owner_user_id', $request->user()->id))
+            ->get()->keyBy('id');
         abort_if($foods->count() !== $ids->count(), 422, 'A selected food is unavailable.');
         $data['sections'] = array_map(function ($section) use ($foods) {
             $section['food_ids'] = array_values($section['food_ids'] ?? []);
@@ -78,6 +82,7 @@ class GuidanceController extends Controller
         $template = MealTemplate::where('trainer_id', $this->trainer($request)->id)->findOrFail($id);
         $data = $request->validate(['relationship_id' => 'required|string', 'note' => 'nullable|string|max:500']);
         $rel = CoachingScope::trainerClient($request->user(), $data['relationship_id'], self::KEY);
+
         return self::give($request->user(), $template, $rel, $data['note'] ?? null);
     }
 

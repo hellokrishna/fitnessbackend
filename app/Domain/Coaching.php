@@ -14,9 +14,9 @@ class Coaching
     public const DONE = ['completed', 'partial', 'skipped', 'cancelled', 'missed'];
 
     /** Publishing copies the targets into each workout, so later program edits never rewrite history. */
-    public static function assign(Program $program, Relationship $rel, Carbon $start): Assignment
+    public static function assign(Program $program, Relationship $rel, Carbon $start, ?array $overrides = null): Assignment
     {
-        return DB::transaction(function () use ($program, $rel, $start) {
+        return DB::transaction(function () use ($program, $rel, $start, $overrides) {
             $existing = Assignment::where('relationship_id', $rel->id)->where('program_id', $program->id)
                 ->where('program_version', $program->version)->whereDate('start_date', $start)->whereIn('status', ['active', 'paused'])->first();
             if ($existing) {
@@ -35,7 +35,8 @@ class Coaching
                 }
                 Workout::create([
                     'assignment_id' => $assignment->id, 'relationship_id' => $rel->id, 'client_id' => $rel->client_id,
-                    'sequence_index' => $i, 'title' => $day['title'], 'exercises' => $day['exercises'],
+                    'sequence_index' => $i, 'title' => $day['title'],
+                    'exercises' => self::withTargets($day['exercises'], self::dayTargets($overrides, $day['day_offset'])),
                     'scheduled_date' => $start->copy()->addDays($day['day_offset']),
                 ]);
             }
@@ -43,6 +44,103 @@ class Coaching
 
             return $assignment;
         });
+    }
+
+    /** Changes sets, reps and load on workouts this trainee has not finished. */
+    public static function retargetAssignment(Assignment $assignment, array $overrides): void
+    {
+        DB::transaction(function () use ($assignment, $overrides) {
+            $start = Carbon::parse($assignment->start_date)->startOfDay();
+            foreach (Workout::where('assignment_id', $assignment->id)->whereIn('status', ['scheduled', 'in_progress', 'missed', 'skipped'])->get() as $workout) {
+                $offset = (int) $start->diffInDays($workout->scheduled_date->copy()->startOfDay());
+                $targets = self::dayTargets($overrides, $offset);
+                if (! $targets) {
+                    continue;
+                }
+                $workout->update(['exercises' => self::withTargets($workout->exercises, $targets, $workout)]);
+            }
+        });
+    }
+
+    private static function dayTargets(?array $overrides, int $offset): ?array
+    {
+        if (! $overrides) {
+            return null;
+        }
+
+        return collect($overrides)->firstWhere('day_offset', $offset)['exercises'] ?? null;
+    }
+
+    /**
+     * Keep set count and overall reps/load in step with optional per-set targets (drop sets, pyramids).
+     *
+     * @param  array<string, mixed>  $exercise
+     * @return array<string, mixed>
+     */
+    public static function syncSetTargets(array $exercise): array
+    {
+        $rows = $exercise['set_targets'] ?? null;
+        if (! is_array($rows) || $rows === []) {
+            unset($exercise['set_targets']);
+
+            return $exercise;
+        }
+
+        $rows = array_values($rows);
+        abort_if(count($rows) < 1 || count($rows) > 12, 422, 'An exercise needs between 1 and 12 sets.');
+        $exercise['set_targets'] = array_map(function ($row) {
+            abort_unless(is_array($row), 422, 'Each set needs its own reps and load.');
+
+            return [
+                'reps' => isset($row['reps']) && $row['reps'] !== '' && $row['reps'] !== null ? (string) $row['reps'] : null,
+                'load' => array_key_exists('load', $row) && $row['load'] !== null && $row['load'] !== '' ? (float) $row['load'] : null,
+                'duration_seconds' => isset($row['duration_seconds']) && $row['duration_seconds'] !== '' && $row['duration_seconds'] !== null ? (int) $row['duration_seconds'] : null,
+                'distance_meters' => isset($row['distance_meters']) && $row['distance_meters'] !== '' && $row['distance_meters'] !== null ? (int) $row['distance_meters'] : null,
+            ];
+        }, $rows);
+        $exercise['sets'] = count($exercise['set_targets']);
+        $first = $exercise['set_targets'][0];
+        $exercise['reps'] = $exercise['reps'] ?? $first['reps'];
+        if (! array_key_exists('load', $exercise) || $exercise['load'] === null) {
+            $exercise['load'] = $first['load'];
+        }
+
+        return $exercise;
+    }
+
+    /** New sets / reps / load per exercise, in order. Sets already logged cannot be removed. */
+    public static function withTargets(array $exercises, ?array $targets, ?Workout $workout = null): array
+    {
+        if (! $targets) {
+            return $exercises;
+        }
+        abort_unless(count($targets) === count($exercises), 422, 'This workout has changed. Reload and try again.');
+
+        return collect($exercises)->map(function ($exercise, $i) use ($targets, $workout) {
+            $new = $targets[$i];
+            if ($workout) {
+                $logged = $workout->logs()->where('exercise_index', $i)->max('set_index');
+                abort_if($logged !== null && (int) $new['sets'] <= $logged, 422, "{$exercise['name']} already has ".($logged + 1).' sets logged.');
+            }
+            $reps = $new['reps'] ?? null;
+            $load = array_key_exists('load', $new) ? $new['load'] : ($exercise['load'] ?? null);
+            $changed = $reps !== ($exercise['reps'] ?? null) || $load != ($exercise['load'] ?? null);
+            $merged = array_merge($exercise, ['sets' => (int) $new['sets'], 'reps' => $reps, 'load' => $load],
+                $changed ? ['adjusted' => true] : []);
+            if (array_key_exists('set_targets', $new)) {
+                $merged['set_targets'] = $new['set_targets'];
+            } elseif (! empty($exercise['set_targets'])) {
+                $rows = array_values($exercise['set_targets']);
+                $sets = (int) $new['sets'];
+                while (count($rows) < $sets) {
+                    $rows[] = $rows === [] ? ['reps' => $reps, 'load' => $load] : $rows[array_key_last($rows)];
+                }
+                $merged['set_targets'] = array_slice($rows, 0, $sets);
+                $changed = true;
+            }
+
+            return self::syncSetTargets($merged + ($changed ? ['adjusted' => true] : []));
+        })->all();
     }
 
     /**

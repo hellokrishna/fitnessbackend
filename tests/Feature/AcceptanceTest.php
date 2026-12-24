@@ -8,6 +8,7 @@ use App\Models\CommissionEntry;
 use App\Models\CreditLedger;
 use App\Models\Exercise;
 use App\Models\Feature;
+use App\Models\Food;
 use App\Models\Payment;
 use App\Models\PlatformInvoice;
 use App\Models\PlatformPlan;
@@ -187,12 +188,12 @@ class AcceptanceTest extends TestCase
         $food = $this->as($client)->postJson('/api/v1/client/foods', ['name' => 'Momo', 'serving_label' => '1 plate', 'kcal' => 350])->assertCreated()->json('id');
         $this->as($client)->postJson('/api/v1/client/meals', ['eaten_on' => now()->toDateString(), 'meal_type' => 'lunch',
             'items' => [['food_id' => $food, 'servings' => 2]]])->assertCreated()->assertJsonPath('items.0.kcal', 700);
-        \App\Models\Food::whereKey($food)->update(['kcal' => 1]);
+        Food::whereKey($food)->update(['kcal' => 1]);
         $this->assertEquals(700, $this->as($client)->getJson('/api/v1/client/meals')->json('0.items.0.kcal'));
 
         $this->as($client)->postJson('/api/v1/client/measurements', ['metric' => 'Waist', 'value' => 80, 'unit' => 'cm', 'measured_on' => now()->toDateString()])->assertCreated();
         $this->as($client)->postJson('/api/v1/client/goals', ['title' => 'Run 5 km'])->assertCreated();
-        foreach (['progress', 'today', 'billing', 'connections', 'workouts', 'foods'] as $path) {
+        foreach (['progress', 'today', 'billing', 'connections', 'invitations', 'workouts', 'foods'] as $path) {
             $this->as($client)->getJson("/api/v1/client/$path")->assertOk();
         }
     }

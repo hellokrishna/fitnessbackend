@@ -62,22 +62,47 @@ class TrainingController extends Controller
     {
         $rel = CoachingScope::trainerClient($request->user(), $id);
 
-        return Assignment::where('relationship_id', $rel->id)->latest()->get()->map(fn ($a) => $a->toArray() + [
-            'remaining' => Workout::where('assignment_id', $a->id)->whereIn('status', ['scheduled', 'in_progress'])->count(),
-            'total' => Workout::where('assignment_id', $a->id)->count(),
-        ]);
+        return Assignment::where('relationship_id', $rel->id)->latest()->get()->map(function ($a) {
+            $start = $a->start_date->copy()->startOfDay();
+
+            return $a->toArray() + [
+                'remaining' => Workout::where('assignment_id', $a->id)->whereIn('status', ['scheduled', 'in_progress'])->count(),
+                'total' => Workout::where('assignment_id', $a->id)->count(),
+                'days' => Workout::where('assignment_id', $a->id)->orderBy('sequence_index')->get()->map(fn ($w) => [
+                    'id' => $w->id, 'title' => $w->title, 'status' => $w->status, 'scheduled_date' => $w->scheduled_date->toDateString(),
+                    'day_offset' => (int) $start->diffInDays($w->scheduled_date->copy()->startOfDay()),
+                    'exercises' => $w->exercises,
+                ])->all(),
+            ];
+        });
     }
 
     public function assignmentAction(Request $request, string $id)
     {
         $trainer = Access::trainer($request->user());
         $assignment = Assignment::whereIn('relationship_id', Relationship::where('trainer_id', $trainer->id)->where('status', 'active')->select('id'))->findOrFail($id);
-        $action = $request->validate(['action' => 'required|in:pause,resume,cancel'])['action'];
+        $data = $request->validate([
+            'action' => 'required|in:pause,resume,cancel,customize',
+            'days' => 'required_if:action,customize|array', 'days.*.day_offset' => 'required|integer|between:0,365',
+            'days.*.exercises' => 'required|array', 'days.*.exercises.*.sets' => 'required|integer|between:1,12',
+            'days.*.exercises.*.reps' => 'nullable|string|max:20', 'days.*.exercises.*.load' => 'nullable|numeric|between:0,1000',
+            'days.*.exercises.*.set_targets' => 'nullable|array|max:12',
+            'days.*.exercises.*.set_targets.*.reps' => 'nullable|string|max:20',
+            'days.*.exercises.*.set_targets.*.load' => 'nullable|numeric|between:0,1000',
+        ]);
         $rel = Relationship::findOrFail($assignment->relationship_id);
 
-        Coaching::changeAssignment($assignment, $action, $rel->client->timezone);
-        Access::audit($request->user(), "assignment.$action", $assignment);
-        Access::notify($rel->client->user_id, "Your program {$assignment->name} was ".['pause' => 'paused', 'resume' => 'resumed', 'cancel' => 'cancelled'][$action], '/client/today');
+        if ($data['action'] === 'customize') {
+            Coaching::retargetAssignment($assignment, $data['days']);
+            Access::audit($request->user(), 'assignment.customize', $assignment);
+            Access::notify($rel->client->user_id, "Your trainer updated {$assignment->name}", '/client/today');
+
+            return $assignment->fresh();
+        }
+
+        Coaching::changeAssignment($assignment, $data['action'], $rel->client->timezone);
+        Access::audit($request->user(), "assignment.{$data['action']}", $assignment);
+        Access::notify($rel->client->user_id, "Your program {$assignment->name} was ".['pause' => 'paused', 'resume' => 'resumed', 'cancel' => 'cancelled'][$data['action']], '/client/today');
 
         return $assignment;
     }

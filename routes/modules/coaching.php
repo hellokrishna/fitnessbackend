@@ -10,11 +10,12 @@ use App\Http\Controllers\Coaching\PhotoController;
 use App\Http\Controllers\Coaching\ScheduleController;
 use App\Http\Controllers\Coaching\TrainingController;
 use Illuminate\Support\Facades\Route;
+use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 
 // Required inside the /v1 group.
 // No rate limit or session: one picker screen loads dozens of pictures.
 Route::get('public/catalog/{type}/{id}', [CatalogController::class, 'image'])->whereIn('type', ['exercises', 'machines', 'foods'])
-    ->withoutMiddleware(\Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful::class);
+    ->withoutMiddleware(EnsureFrontendRequestsAreStateful::class);
 
 Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
     Route::middleware('role:super_admin')->prefix('admin')->group(function () {
@@ -46,7 +47,11 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::post('builder/programs/{id?}', [TrainingController::class, 'saveProgram']);
         Route::post('programs/{id}/clone', [TrainingController::class, 'cloneProgram']);
         Route::get('machines', [MachineController::class, 'trainerIndex']);
+        Route::post('machines', [MachineController::class, 'trainerSave']);
         Route::get('foods', [CatalogController::class, 'foods']);
+        Route::post('foods', [CatalogController::class, 'saveFood']);
+        Route::get('food-categories', [CatalogController::class, 'foodCategories']);
+        Route::post('food-categories', [CatalogController::class, 'saveFoodCategory']);
         Route::get('meal-templates', [GuidanceController::class, 'index']);
         Route::post('meal-templates/{id?}', [GuidanceController::class, 'save']);
         Route::post('meal-templates/{id}/assign', [GuidanceController::class, 'assign']);
