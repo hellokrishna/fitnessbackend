@@ -216,6 +216,27 @@ class FinanceTest extends TestCase
 
         CommissionStatement::query()->update(['status' => 'issued', 'due_on' => now()->subDays(45)->toDateString()]);
         $this->as($admin)->getJson('/api/v1/admin/finance/commissions')->assertOk()->assertJsonPath('statements.data.0.bucket', '31-60 days');
+        $this->assertFalse(\App\Domain\Access::operational($trainer->trainer->fresh()));
+        $this->as($trainer)->getJson('/api/v1/trainer/clients')->assertForbidden();
+        $this->as($trainer)->getJson('/api/v1/me')->assertOk()->assertJsonPath('trainer.commission_overdue', true);
+
+        CommissionStatement::query()->update(['status' => 'submitted']);
+        $this->assertTrue(\App\Domain\Access::operational($trainer->trainer->fresh()));
+        $this->as($trainer)->getJson('/api/v1/trainer/clients')->assertOk();
+    }
+
+    public function test_previous_month_commission_is_billed_automatically(): void
+    {
+        $trainer = $this->trainer();
+        [$client] = $this->client($trainer);
+        $this->paid($trainer, $client);
+        $this->user('super_admin');
+        CommissionEntry::query()->update(['created_at' => now('Asia/Kathmandu')->subMonthNoOverflow()->startOfMonth()]);
+
+        $this->assertSame(1, Lifecycle::run()['commission_statements']);
+        $this->assertSame(0, Lifecycle::run()['commission_statements']);
+        $this->assertSame(20000, CommissionStatement::firstOrFail()->amount_minor);
+        $this->assertSame(now('Asia/Kathmandu')->endOfMonth()->toDateString(), CommissionStatement::firstOrFail()->due_on->toDateString());
     }
 
     public function test_lifecycle_jobs_are_idempotent_and_renewal_extends_the_period(): void

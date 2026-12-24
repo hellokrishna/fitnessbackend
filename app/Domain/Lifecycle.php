@@ -19,6 +19,7 @@ class Lifecycle
     {
         return [
             'renewal_invoices' => self::renewals(),
+            'commission_statements' => Commissions::billPreviousMonth(),
             'states_changed' => self::syncStates(),
             'reminders' => self::reminders(),
         ];

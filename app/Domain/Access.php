@@ -33,7 +33,8 @@ class Access
     {
         return $trainer->review_state === 'approved'
             && $trainer->user->status === 'active'
-            && in_array(self::commercialState($trainer), ['trial', 'active', 'grace'], true);
+            && in_array(self::commercialState($trainer), ['trial', 'active', 'grace'], true)
+            && ! Commissions::overdue($trainer);
     }
 
     public static function trainer(User $user, bool $operational = true): TrainerProfile

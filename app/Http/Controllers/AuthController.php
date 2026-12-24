@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Account\Legal;
+use App\Domain\Commissions;
 use App\Domain\Account\Totp;
 use App\Domain\Entitlements\FeatureEvaluator;
 use App\Models\AccountSecurity;
@@ -277,7 +278,7 @@ class AuthController extends Controller
         if ($user->role === 'trainer') {
             $t = $user->trainer;
             $data['trainer'] = $t->only(['id', 'display_name', 'bio', 'specialties', 'experience', 'timezone', 'review_state', 'review_note', 'listed'])
-                + ['commercial_state' => Access::commercialState($t), 'operational' => Access::operational($t)];
+                + ['commercial_state' => Access::commercialState($t), 'operational' => Access::operational($t), 'commission_overdue' => Commissions::overdue($t)];
             $data['features'] = $enabled($t);
         }
         if ($user->role === 'client') {

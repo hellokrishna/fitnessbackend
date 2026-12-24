@@ -23,8 +23,12 @@ class Commissions
      *
      * @return array{created:list<CommissionStatement>,carried:int}
      */
-    public static function generate(string $periodEnd, ?string $trainerId, User $admin): array
+    public static function generate(string $periodEnd, ?string $trainerId, ?User $admin): array
     {
+        $admin ??= User::where('role', 'super_admin')->where('status', 'active')->orderBy('id')->first();
+        if (! $admin) {
+            return ['created' => [], 'carried' => 0];
+        }
         $tz = config('finance.commission_timezone');
         $cutoff = Carbon::parse($periodEnd, $tz)->endOfDay()->utc();
         $trainers = CommissionEntry::whereNull('statement_id')->where('status', 'accrued')->where('created_at', '<=', $cutoff)
@@ -48,7 +52,8 @@ class Commissions
                         'trainer_id' => $id, 'number' => Access::number('CST'), 'currency' => $currency,
                         'period_start' => $entries->min('created_at')->copy()->setTimezone($tz)->toDateString(),
                         'period_end' => $periodEnd, 'amount_minor' => $total, 'generated_by' => $admin->id,
-                        'due_on' => Carbon::parse(self::today())->addDays(config('finance.commission_due_days'))->toDateString(),
+                        // Trainers settle last month's commission before this month ends.
+                        'due_on' => Carbon::parse(self::today(), $tz)->endOfMonth()->toDateString(),
                     ]);
                     CommissionEntry::whereKey($entries->modelKeys())->update(['statement_id' => $statement->id]);
                     Access::audit($admin, 'commission.statement_issued', $statement, ['amount_minor' => $total]);
@@ -107,6 +112,21 @@ class Commissions
         }
 
         return array_values($rows);
+    }
+
+    /** An issued statement past its due date, with no settlement proof waiting for review. */
+    public static function overdue(TrainerProfile $trainer): bool
+    {
+        return CommissionStatement::where('trainer_id', $trainer->id)->where('status', 'issued')
+            ->whereDate('due_on', '<', self::today())->exists();
+    }
+
+    /** Bill every trainer for commission earned up to the last day of the previous month. */
+    public static function billPreviousMonth(): int
+    {
+        $end = Carbon::parse(self::today(), config('finance.commission_timezone'))->subMonthNoOverflow()->endOfMonth()->toDateString();
+
+        return count(self::generate($end, null, null)['created']);
     }
 
     /** Commission accrued (net of reversals) that is not on any statement yet. */
