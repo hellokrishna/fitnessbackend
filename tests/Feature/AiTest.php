@@ -296,10 +296,20 @@ class AiTest extends TestCase
             'starts_at' => now(), 'expires_at' => now()->addMonth()]);
         $this->as($client)->getJson('/api/v1/client/ai')->assertOk()->assertJsonPath('food_recognition', true);
 
-        $candidate = ['name' => 'Rice', 'food_id' => $food->id, 'servings' => 1.5, 'confidence' => 0.6];
-        $this->reply = ['candidates' => [$candidate, ['name' => 'Lentil soup', 'food_id' => null, 'servings' => 1, 'kcal' => 150, 'confidence' => 0.4]]];
-        $draft = $send()->assertCreated()->assertJsonPath('state', 'needs_review');
-        Http::assertSent(fn ($r) => $r['model'] === 'vision-model' && str_starts_with($r['messages'][1]['content'][1]['image_url']['url'], 'data:image/jpeg;base64,'));
+        $candidate = ['name' => 'Cooked rice', 'food_id' => $food->id, 'servings' => 1.5, 'confidence' => 0.8];
+        $this->reply = ['candidates' => [['n' => 'Cooked rice', 'portion' => '1.5 cups', 'q' => 0.8, 'k' => 299], ['n' => 'Lentil soup', 'portion' => 'bowl', 'k' => 150, 'q' => 0.4]]];
+        $draft = $send()->assertCreated()->assertJsonPath('state', 'needs_review')
+            ->assertJsonPath('output.candidates.0.food_id', $food->id)->assertJsonPath('output.candidates.0.kcal', 300);
+        Http::assertSent(function ($r) use ($food) {
+            $image = $r['messages'][1]['content'][1]['image_url'];
+            $dimensions = getimagesizefromstring(base64_decode(substr($image['url'], strlen('data:image/jpeg;base64,'))));
+
+            return $r['model'] === 'vision-model'
+                && ! str_contains($r['messages'][1]['content'][0]['text'], $food->id)
+                && strlen($r['messages'][1]['content'][0]['text']) < 150
+                && $image['detail'] === 'low' && $r['max_tokens'] === 700
+                && $dimensions[0] === 768 && $dimensions[1] === 384;
+        });
         $this->assertSame([], Storage::disk('local')->allFiles('ai-tmp'));
         $this->assertSame(0, Meal::count());
         $this->as($trainer)->getJson('/api/v1/trainer/ai/requests/'.$draft->json('id'))->assertNotFound();

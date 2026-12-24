@@ -78,19 +78,20 @@ class SmartAiTest extends TestCase
 
     public function test_photo_estimates_use_catalog_values_and_require_review_before_meal_is_saved(): void
     {
-        config(['providers.ai.key' => 'test-key', 'providers.ai.model' => 'text-model', 'providers.ai.vision_model' => 'vision-model', 'providers.ai.base_url' => 'https://ai.example.test/v1']);
+        config(['providers.ai.key' => 'test-key', 'providers.ai.model' => 'text-model', 'providers.ai.vision_model' => 'gpt-5.4-mini', 'providers.ai.base_url' => 'https://api.openai.com/v1']);
         $client = $this->person('client');
         $profile = ClientProfile::where('user_id', $client->id)->firstOrFail();
         $other = $this->person('client');
-        $food = Food::create(['name' => 'Cooked quinoa', 'owner_user_id' => null, 'status' => 'published',
+        $food = Food::create(['name' => 'Cooked red quinoa', 'owner_user_id' => null, 'status' => 'published',
             'serving_label' => '100 g', 'kcal' => 120, 'protein_g' => 4.4, 'carbs_g' => 21.3, 'fat_g' => 1.9]);
         $private = Food::create(['name' => 'Private food', 'owner_user_id' => $other->id, 'status' => 'published', 'serving_label' => '1 portion']);
         $output = ['candidates' => [
-            ['name' => 'Quinoa', 'food_id' => $food->id, 'servings' => 1.5, 'portion_description' => '150 g', 'confidence' => 0.9, 'kcal' => 999],
-            ['name' => 'Mixed stew', 'food_id' => $private->id, 'servings' => 1, 'portion_description' => 'small bowl', 'confidence' => 0.5, 'kcal' => null],
-        ], 'uncertainty_note' => 'Portions are approximate.'];
+            ['n' => 'Red quinoa, cooked', 'g' => 150, 'portion' => 'small bowl', 'q' => 0.9, 'k' => 999, 'pr' => 6.6, 'c' => 32, 'f' => 2.9],
+            ['n' => 'Mixed stew', 'food_id' => $private->id, 'g' => null, 'portion' => 'small bowl', 'q' => 0.5, 'k' => null],
+            ['n' => 'Raw quinoa', 'g' => 100, 'portion' => 'small scoop', 'q' => 0.95, 'k' => 320, 'pr' => 10, 'c' => 60, 'f' => 4],
+        ], 'note' => 'Portions are approximate.'];
         Http::preventStrayRequests();
-        Http::fake(['https://ai.example.test/v1/chat/completions' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode($output)]]]])]);
+        Http::fake(['https://api.openai.com/v1/chat/completions' => Http::response(['model' => 'gpt-5.5', 'usage' => ['prompt_tokens' => 1200, 'completion_tokens' => 280], 'choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode($output)]]]])]);
         $upload = fn () => $this->post('/api/v1/client/smart-ai/food', ['photo' => UploadedFile::fake()->image('meal.jpg', 50, 50)], ['Accept' => 'application/json']);
         $this->actingAs($client);
         $upload()->assertForbidden();
@@ -98,14 +99,20 @@ class SmartAiTest extends TestCase
         $upload()->assertForbidden();
         Http::assertNothingSent();
         AiConsent::create(['client_id' => $profile->id, 'purpose' => 'smart_ai', 'granted_at' => now()]);
-        $draft = $upload()->assertCreated()->assertJsonPath('output.candidates.0.name', 'Cooked quinoa')->assertJsonPath('output.candidates.0.kcal', 180)->assertJsonPath('output.candidates.1.food_id', null)->json();
+        $draft = $upload()->assertCreated()->assertJsonPath('output.candidates.0.name', 'Cooked red quinoa')->assertJsonPath('output.candidates.0.kcal', 180)->assertJsonPath('output.candidates.1.food_id', null)
+            ->assertJsonPath('output.candidates.0.protein_g', 6.6)->assertJsonPath('output.candidates.0.carbs_g', 32)
+            ->assertJsonPath('output.candidates.0.fat_g', 2.9)->assertJsonPath('output.candidates.2.food_id', null)
+            ->assertJsonPath('output.candidates.2.kcal', 320)->assertJsonPath('tokens_in', 1200)->assertJsonPath('tokens_out', 280)->json();
         $this->assertSame(0, Meal::count());
         Http::assertSent(function ($request) use ($food, $private) {
             $data = $request['messages'][1]['content'][0]['text'];
 
-            return $request['model'] === 'vision-model' && str_contains($data, $food->id) && ! str_contains($data, $private->id)
+            return $request['model'] === 'gpt-5.4-mini' && ! str_contains($data, $food->id) && ! str_contains($data, $private->id)
+                && strlen($data) < 150 && $request['max_completion_tokens'] === 700 && $request['reasoning_effort'] === 'low'
+                && ($request['messages'][1]['content'][1]['image_url']['detail'] ?? null) === 'low'
                 && str_starts_with($request['messages'][1]['content'][1]['image_url']['url'], 'data:image/jpeg;base64,');
         });
+        Http::assertSentCount(1);
         $this->getJson('/api/v1/client/smart-ai')->assertOk()->assertJsonPath("food_drafts.0.catalog.{$food->id}.serving_label", '100 g');
         $payload = ['meal_type' => 'lunch', 'eaten_on' => now()->toDateString(), 'output' => $draft['output']];
         $payload['output']['candidates'][0]['servings'] = 2;

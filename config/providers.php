@@ -6,12 +6,12 @@ $aiBase = env('AI_BASE_URL', 'https://api.openai.com/v1');
 $aiModel = env('AI_MODEL');
 $aiVision = env('AI_VISION_MODEL');
 $openAi = str_contains((string) $aiBase, 'api.openai.com');
-// OpenAI: GPT-5.5 is the strongest chat model on this account for drafts and meal-photo calories.
+// OpenAI defaults: GPT-5.5 for trainer drafts, cheaper GPT-5.4 mini for meal photos.
 if (($aiModel === null || $aiModel === '') && $openAi) {
     $aiModel = 'gpt-5.5';
 }
 if (($aiVision === null || $aiVision === '') && $openAi) {
-    $aiVision = 'gpt-5.5';
+    $aiVision = 'gpt-5.4-mini';
 }
 if ($aiVision === null || $aiVision === '') {
     $aiVision = $aiModel;

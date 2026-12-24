@@ -36,5 +36,9 @@
         <env name="AI_MODEL" value=""/>
         <env name="AI_VISION_MODEL" value=""/>
         <env name="AI_BASE_URL" value="https://api.openai.com/v1"/>
+        <env name="AI_IMAGE_DETAIL" value="low"/>
+        <env name="AI_IMAGE_MAX_PX" value="768"/>
+        <env name="AI_FOOD_MAX_OUTPUT_TOKENS" value="700"/>
+        <env name="AI_REASONING_EFFORT" value="low"/>
     </php>
 </phpunit>

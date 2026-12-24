@@ -169,6 +169,6 @@ abstract class ProgramDraft extends Module
 
     protected function exerciseList($catalog): array
     {
-        return $catalog->map(fn ($e) => $e->only(['id', 'name', 'category', 'muscle_group', 'equipment', 'tracking_type']))->values()->all();
+        return $catalog->map(fn ($e) => $e->id.' | '.$e->name.' | '.($e->equipment ?: 'none').' | '.$e->tracking_type)->values()->all();
     }
 }

@@ -195,11 +195,12 @@ class AiController extends Controller
         if ($angle = [3 => 180, 6 => -90, 8 => 90][$orientation] ?? 0) {
             $image = imagerotate($image, $angle, 0);
         }
-        if (max(imagesx($image), imagesy($image)) > 1280) {
-            $image = imagescale($image, imagesx($image) >= imagesy($image) ? 1280 : (int) round(1280 * imagesx($image) / imagesy($image)));
+        $max = max(320, min(2048, (int) config('ai.image_max_px', 768)));
+        if (max(imagesx($image), imagesy($image)) > $max) {
+            $image = imagescale($image, imagesx($image) >= imagesy($image) ? $max : (int) round($max * imagesx($image) / imagesy($image)));
         }
         ob_start();
-        imagejpeg($image, null, 80);
+        imagejpeg($image, null, 70);
 
         return ob_get_clean();
     }
