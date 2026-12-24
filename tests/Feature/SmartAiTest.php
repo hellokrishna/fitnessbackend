@@ -2,8 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\AiConsent;
 use App\Models\ClientProfile;
+use App\Models\Food;
 use App\Models\Meal;
+use App\Models\SmartAiSubscription;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -71,5 +74,50 @@ class SmartAiTest extends TestCase
         $as($admin)->postJson("/api/v1/admin/smart-ai/$id/review", ['decision' => 'end'])->assertOk();
         $as($client)->postJson('/api/v1/client/smart-ai/ask', ['type' => 'diet'])->assertForbidden();
         $this->assertSame(0, Meal::count());
+    }
+
+    public function test_photo_estimates_use_catalog_values_and_require_review_before_meal_is_saved(): void
+    {
+        config(['providers.ai.key' => 'test-key', 'providers.ai.model' => 'text-model', 'providers.ai.vision_model' => 'vision-model', 'providers.ai.base_url' => 'https://ai.example.test/v1']);
+        $client = $this->person('client');
+        $profile = ClientProfile::where('user_id', $client->id)->firstOrFail();
+        $other = $this->person('client');
+        $food = Food::create(['name' => 'Cooked quinoa', 'owner_user_id' => null, 'status' => 'published',
+            'serving_label' => '100 g', 'kcal' => 120, 'protein_g' => 4.4, 'carbs_g' => 21.3, 'fat_g' => 1.9]);
+        $private = Food::create(['name' => 'Private food', 'owner_user_id' => $other->id, 'status' => 'published', 'serving_label' => '1 portion']);
+        $output = ['candidates' => [
+            ['name' => 'Quinoa', 'food_id' => $food->id, 'servings' => 1.5, 'portion_description' => '150 g', 'confidence' => 0.9, 'kcal' => 999],
+            ['name' => 'Mixed stew', 'food_id' => $private->id, 'servings' => 1, 'portion_description' => 'small bowl', 'confidence' => 0.5, 'kcal' => null],
+        ], 'uncertainty_note' => 'Portions are approximate.'];
+        Http::preventStrayRequests();
+        Http::fake(['https://ai.example.test/v1/chat/completions' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode($output)]]]])]);
+        $upload = fn () => $this->post('/api/v1/client/smart-ai/food', ['photo' => UploadedFile::fake()->image('meal.jpg', 50, 50)], ['Accept' => 'application/json']);
+        $this->actingAs($client);
+        $upload()->assertForbidden();
+        SmartAiSubscription::create(['client_id' => $profile->id, 'status' => 'active', 'amount_minor' => 100000, 'currency' => 'NPR', 'paid_on' => now()->toDateString(), 'proof_path' => 'test.jpg', 'starts_at' => now(), 'expires_at' => now()->addDays(30)]);
+        $upload()->assertForbidden();
+        Http::assertNothingSent();
+        AiConsent::create(['client_id' => $profile->id, 'purpose' => 'smart_ai', 'granted_at' => now()]);
+        $draft = $upload()->assertCreated()->assertJsonPath('output.candidates.0.name', 'Cooked quinoa')->assertJsonPath('output.candidates.0.kcal', 180)->assertJsonPath('output.candidates.1.food_id', null)->json();
+        $this->assertSame(0, Meal::count());
+        Http::assertSent(function ($request) use ($food, $private) {
+            $data = $request['messages'][1]['content'][0]['text'];
+
+            return $request['model'] === 'vision-model' && str_contains($data, $food->id) && ! str_contains($data, $private->id)
+                && str_starts_with($request['messages'][1]['content'][1]['image_url']['url'], 'data:image/jpeg;base64,');
+        });
+        $this->getJson('/api/v1/client/smart-ai')->assertOk()->assertJsonPath("food_drafts.0.catalog.{$food->id}.serving_label", '100 g');
+        $payload = ['meal_type' => 'lunch', 'eaten_on' => now()->toDateString(), 'output' => $draft['output']];
+        $payload['output']['candidates'][0]['servings'] = 2;
+        $payload['output']['candidates'][0]['kcal'] = 1;
+        $url = '/api/v1/client/smart-ai/food/'.$draft['id'].'/approve';
+        $this->actingAs($other)->postJson($url, $payload)->assertNotFound();
+        $this->actingAs($client);
+        $invalid = $payload;
+        $invalid['output']['candidates'][0]['food_id'] = $private->id;
+        $this->postJson($url, $invalid)->assertUnprocessable();
+        $this->postJson($url, $payload)->assertSuccessful()->assertJsonPath('items.0.food_id', $food->id)->assertJsonPath('items.0.kcal', 240)->assertJsonPath('items.1.kcal', null);
+        $this->assertSame(1, Meal::count());
+        $this->postJson($url, $payload)->assertStatus(409);
     }
 }

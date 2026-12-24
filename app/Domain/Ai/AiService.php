@@ -86,7 +86,7 @@ class AiService
         $request = new AiRequest([
             'trainer_id' => $trainer->id, 'user_id' => $user->id, 'client_id' => $clientId, 'relationship_id' => $input['relationship_id'] ?? null,
             'feature' => $feature, 'state' => 'queued', 'input' => $input, 'prompt_version' => $module::VERSION,
-            'provider' => $this->provider->name(), 'model' => config('providers.ai.model'), 'idempotency_key' => $key, 'input_hash' => $hash,
+            'provider' => $this->provider->name(), 'model' => $this->provider->modelFor($image), 'idempotency_key' => $key, 'input_hash' => $hash,
         ]);
         // Access and consent are checked before anything is stored or counted.
         try {
@@ -235,16 +235,21 @@ class AiService
     public function present(AiRequest $request): array
     {
         $labels = [];
+        $catalog = [];
         $content = $request->approved_output ?? $request->output;
         if ($content) {
             try {
-                $labels = self::module($request->feature)->labels($request, $content);
+                $module = self::module($request->feature);
+                $labels = $module->labels($request, $content);
+                if ($module instanceof Modules\FoodRecognition) {
+                    $catalog = $module->catalogPreview($request);
+                }
             } catch (Throwable $e) {
                 report($e);
             }
         }
 
         return $request->only(['id', 'feature', 'state', 'error_code', 'published_type', 'published_id', 'created_at'])
-            + ['output' => $content, 'labels' => (object) $labels];
+            + ['output' => $content, 'labels' => (object) $labels, 'catalog' => (object) $catalog];
     }
 }

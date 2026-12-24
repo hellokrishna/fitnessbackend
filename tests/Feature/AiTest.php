@@ -46,7 +46,7 @@ class AiTest extends TestCase
     {
         parent::setUp();
         Carbon::setTestNow(Carbon::parse('2026-12-23 06:15:00', 'UTC')); // 12:00 in Kathmandu
-        config(['providers.ai.key' => 'sk-test-secret', 'providers.ai.model' => 'test-model', 'providers.ai.base_url' => 'https://ai.test/v1', 'ai.queue_connection' => 'sync']);
+        config(['providers.ai.key' => 'sk-test-secret', 'providers.ai.model' => 'test-model', 'providers.ai.vision_model' => 'vision-model', 'providers.ai.base_url' => 'https://ai.test/v1', 'ai.queue_connection' => 'sync']);
         Storage::fake('local');
         Http::preventStrayRequests();
         Http::fake(['ai.test/*' => fn () => Http::response([
@@ -213,6 +213,18 @@ class AiTest extends TestCase
             ? [['title' => 'A', 'day_offset' => 0, 'exercises' => [['exercise_id' => $this->squat()->id, 'sets' => 1]]]] : []])->assertCreated();
     }
 
+    public function test_provider_draft_repairs_a_wrong_id_and_a_missing_hold_time(): void
+    {
+        $trainer = $this->trainer();
+        $plank = Exercise::where('name', 'Plank')->firstOrFail();
+        $this->reply = $this->draft(['exercise_id' => 'made-up', 'name' => 'Back squat', 'reps' => '8']);
+        $this->reply['days'][0]['exercises'][] = ['exercise_id' => $this->squat()->id, 'name' => 'Plank', 'sets' => 3, 'reps' => '30 seconds'];
+        $created = $this->ask($trainer, 'ai.workout_assistant', $this->workoutInput())->assertCreated()->assertJsonPath('state', 'needs_review');
+        $this->assertSame($this->squat()->id, $created->json('output.days.0.exercises.0.exercise_id'));
+        $this->assertSame($plank->id, $created->json('output.days.0.exercises.1.exercise_id'));
+        $this->assertSame(30, $created->json('output.days.0.exercises.1.duration_seconds'));
+    }
+
     public function test_entitlement_isolation_rejection_and_quota(): void
     {
         $a = $this->trainer();
@@ -287,7 +299,7 @@ class AiTest extends TestCase
         $candidate = ['name' => 'Rice', 'food_id' => $food->id, 'servings' => 1.5, 'confidence' => 0.6];
         $this->reply = ['candidates' => [$candidate, ['name' => 'Lentil soup', 'food_id' => null, 'servings' => 1, 'kcal' => 150, 'confidence' => 0.4]]];
         $draft = $send()->assertCreated()->assertJsonPath('state', 'needs_review');
-        Http::assertSent(fn ($r) => str_starts_with($r['messages'][1]['content'][1]['image_url']['url'], 'data:image/jpeg;base64,'));
+        Http::assertSent(fn ($r) => $r['model'] === 'vision-model' && str_starts_with($r['messages'][1]['content'][1]['image_url']['url'], 'data:image/jpeg;base64,'));
         $this->assertSame([], Storage::disk('local')->allFiles('ai-tmp'));
         $this->assertSame(0, Meal::count());
         $this->as($trainer)->getJson('/api/v1/trainer/ai/requests/'.$draft->json('id'))->assertNotFound();

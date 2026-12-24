@@ -406,11 +406,13 @@ class ClientController extends Controller
 
     public function foods(Request $request)
     {
-        $request->validate(['q' => 'nullable|string|max:100']);
+        $request->validate(['q' => 'nullable|string|max:100', 'category' => 'nullable|string|max:80', 'limit' => 'nullable|integer|min:1|max:200']);
         $q = $request->string('q')->toString();
+        $category = $request->string('category')->toString();
 
         return Food::where(fn ($w) => $w->whereNull('owner_user_id')->orWhere('owner_user_id', $request->user()->id))->where('status', 'published')
-            ->when($q !== '', fn ($query) => $query->where('name', 'like', "%$q%"))->orderBy('name')->limit(30)->get();
+            ->when($q !== '', fn ($query) => $query->where('name', 'like', "%$q%"))
+            ->when($category !== '', fn ($query) => $query->where('category', $category))->orderBy('name')->limit($request->integer('limit', 30))->get();
     }
 
     public function addFood(Request $request)

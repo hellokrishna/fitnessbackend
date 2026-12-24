@@ -75,6 +75,9 @@ class FeatureEvaluator
         // A module that needs an external provider stays off until that provider is configured.
         // Keys contain dots, so index the array: config("providers.requires.ai.x") would look for nested arrays.
         $needs = config('providers.requires')[$feature->key] ?? null;
+        if (str_starts_with($feature->key, 'ai.') && ! app(\App\Domain\Ai\Provider::class)->configured()) {
+            return $result(false, 'provider_not_configured', 'provider');
+        }
         if ($needs && ! config($needs)) {
             return $result(false, 'provider_not_configured', 'provider');
         }

@@ -2,12 +2,27 @@
 
 // External providers. A feature listed under "requires" is unavailable until that config value is set.
 $ai = 'providers.ai.key';
+$aiBase = env('AI_BASE_URL', 'https://api.openai.com/v1');
+$aiModel = env('AI_MODEL');
+$aiVision = env('AI_VISION_MODEL');
+$openAi = str_contains((string) $aiBase, 'api.openai.com');
+// OpenAI: GPT-5.5 is the strongest chat model on this account for drafts and meal-photo calories.
+if (($aiModel === null || $aiModel === '') && $openAi) {
+    $aiModel = 'gpt-5.5';
+}
+if (($aiVision === null || $aiVision === '') && $openAi) {
+    $aiVision = 'gpt-5.5';
+}
+if ($aiVision === null || $aiVision === '') {
+    $aiVision = $aiModel;
+}
 
 return [
     'ai' => [
-        'base_url' => env('AI_BASE_URL', 'https://api.openai.com/v1'),
+        'base_url' => $aiBase,
         'key' => env('AI_API_KEY'),
-        'model' => env('AI_MODEL'),
+        'model' => $aiModel,
+        'vision_model' => $aiVision,
     ],
     'sms' => ['url' => env('SMS_API_URL'), 'token' => env('SMS_API_TOKEN'), 'sender' => env('SMS_SENDER', 'Nexis')],
     'google' => ['client_id' => env('GOOGLE_CLIENT_ID'), 'client_secret' => env('GOOGLE_CLIENT_SECRET')],

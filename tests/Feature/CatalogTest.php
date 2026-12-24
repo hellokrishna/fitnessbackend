@@ -54,6 +54,24 @@ class CatalogTest extends TestCase
         $this->assertFalse(Food::whereIn('name', ['Banana', 'Apple'])->exists());
     }
 
+    public function test_international_catalog_is_available_with_portions_and_machine_mapping(): void
+    {
+        $this->assertGreaterThanOrEqual(142, Food::whereNull('owner_user_id')->count());
+        $this->assertGreaterThanOrEqual(144, Exercise::whereNull('trainer_id')->count());
+        $this->assertGreaterThanOrEqual(56, Machine::whereNull('trainer_id')->count());
+        $quinoa = Food::where('name', 'Quinoa, cooked')->firstOrFail();
+        $this->assertSame('100 g', $quinoa->serving_label);
+        $this->assertSame(120.0, (float) $quinoa->kcal);
+        $this->assertStringContainsString('Approximate', $quinoa->source);
+        $this->get($quinoa->image_url)->assertOk()->assertHeader('Content-Type', 'image/jpeg');
+        $this->assertTrue(Machine::where('name', 'Hack squat machine')->firstOrFail()->exercises()->where('name', 'Hack squat')->exists());
+        foreach (['Dumbbells' => 'Dumbbell row', 'Barbells' => 'Back squat', 'Kettlebells' => 'Kettlebell swing'] as $equipment => $exercise) {
+            $item = Machine::whereNull('trainer_id')->where('name', $equipment)->firstOrFail();
+            $this->assertSame('Free weights', $item->category);
+            $this->assertTrue($item->exercises()->where('name', $exercise)->exists());
+        }
+    }
+
     public function test_administrator_manages_items_pictures_and_categories(): void
     {
         Storage::fake('local');

@@ -2,7 +2,7 @@
 
 // AI module behaviour. Provider credentials live in config/providers.php (server side only).
 return [
-    'timeout' => (int) env('AI_TIMEOUT', 45),
+    'timeout' => (int) env('AI_TIMEOUT', 90),
     'connect_timeout' => 10,
     'max_output_tokens' => (int) env('AI_MAX_OUTPUT_TOKENS', 4000),
     // Some OpenAI models need "max_completion_tokens"; most compatible servers use "max_tokens".

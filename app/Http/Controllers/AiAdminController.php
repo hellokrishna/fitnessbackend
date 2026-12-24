@@ -28,7 +28,7 @@ class AiAdminController extends Controller
 
         return [
             'month' => $month,
-            'provider' => ['configured' => $provider->configured(), 'host' => $provider->name(), 'model' => config('providers.ai.model')],
+            'provider' => ['configured' => $provider->configured(), 'host' => $provider->name(), 'model' => $provider->textModel(), 'vision_model' => $provider->visionModel()],
             'totals' => (clone $base)->selectRaw($sums)->first(),
             'by_feature' => (clone $base)->selectRaw("feature, $sums")->groupBy('feature')->orderBy('feature')->get(),
             'trainers' => $trainers->map(fn ($t) => ['id' => $t->id, 'name' => $t->display_name, 'used' => (int) ($used[$t->id] ?? 0),

@@ -2,8 +2,13 @@
 
 namespace Database\Seeders;
 
+use App\Models\AiConsent;
 use App\Models\ClientProfile;
+use App\Models\Feature;
+use App\Models\PlanFeature;
 use App\Models\PlatformPlan;
+use App\Models\PlatformSetting;
+use App\Models\SmartAiSubscription;
 use App\Models\TrainerProfile;
 use App\Models\TrainerSubscription;
 use App\Models\User;
@@ -43,6 +48,25 @@ class DemoSeeder extends Seeder
             'plan_id' => $plan->id, 'state' => 'active', 'starts_at' => now(), 'ends_at' => now()->addMonth(),
             'terms' => $plan->only(['name', 'billing_interval', 'currency', 'price_minor', 'onboarding_fee_minor', 'commission_bps', 'client_limit', 'grace_days']),
         ]);
+        foreach (Feature::where('category', 'AI')->get() as $feature) {
+            PlanFeature::updateOrCreate(['plan_id' => $plan->id, 'feature_id' => $feature->id], ['enabled' => true]);
+        }
+        PlatformSetting::updateOrCreate(['key' => 'smart_ai.price_minor'], ['value' => '100000']);
+        PlatformSetting::updateOrCreate(['key' => 'smart_ai.instructions'], ['value' => 'Local demo: upload any screenshot as payment proof, then approve it on Admin → Smart AI.']);
+        PlatformSetting::updateOrCreate(['key' => 'smart_ai.offered'], ['value' => '1']);
+        $client = ClientProfile::where('user_id', $clientUser->id)->first();
+        if ($client && ! SmartAiSubscription::activeUntil($client->id)) {
+            SmartAiSubscription::create([
+                'client_id' => $client->id, 'amount_minor' => 100000, 'currency' => 'NPR', 'status' => 'active',
+                'paid_on' => now()->toDateString(), 'reference' => 'DEMO-SMART-AI', 'proof_path' => 'proofs/smart-ai/demo.txt',
+                'starts_at' => now(), 'expires_at' => now()->addDays(30), 'reviewed_at' => now(),
+            ]);
+        }
+        if ($client) {
+            foreach (AiConsent::PURPOSES as $purpose) {
+                AiConsent::updateOrCreate(['client_id' => $client->id, 'purpose' => $purpose], ['granted_at' => now(), 'revoked_at' => null]);
+            }
+        }
 
         // Sample public trainers with generated portraits, so the website carousel has something to show.
         $photo = function (User $user, int $number) {
