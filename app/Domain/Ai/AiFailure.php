@@ -18,6 +18,7 @@ class AiFailure extends RuntimeException
         'nothing_to_analyse' => 'There is not enough recorded data for this yet.',
         'unsafe_output' => 'The draft failed a safety check.',
         'invalid_output' => 'The draft did not match the catalog or the allowed values.',
+        'photo_analysis_in_progress' => 'This photo is already being analyzed. Try again shortly.',
     ];
 
     public function __construct(public string $errorCode, public string $kind = 'denied', ?string $message = null)

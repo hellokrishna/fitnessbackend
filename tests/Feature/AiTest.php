@@ -279,6 +279,7 @@ class AiTest extends TestCase
 
     public function test_food_recognition_needs_consent_and_client_confirmation(): void
     {
+        config(['ai.food_cache_ttl_seconds' => 3600]);
         $trainer = $this->trainer();
         [$client, $rel] = $this->client($trainer, []);
         $food = Food::create(['name' => 'Cooked rice', 'serving_label' => '1 cup', 'kcal' => 200, 'source' => 'Test catalog']);
@@ -300,6 +301,10 @@ class AiTest extends TestCase
         $this->reply = ['candidates' => [['n' => 'Cooked rice', 'portion' => '1.5 cups', 'q' => 0.8, 'k' => 299], ['n' => 'Lentil soup', 'portion' => 'bowl', 'k' => 150, 'q' => 0.4]]];
         $draft = $send()->assertCreated()->assertJsonPath('state', 'needs_review')
             ->assertJsonPath('output.candidates.0.food_id', $food->id)->assertJsonPath('output.candidates.0.kcal', 300);
+        $reused = $send()->assertCreated()->assertJsonPath('state', 'needs_review')->assertJsonPath('cache_hit', true)
+            ->assertJsonPath('output.candidates.0.kcal', 300);
+        $this->assertDatabaseHas('ai_requests', ['id' => $reused->json('id'), 'cache_hit' => true, 'tokens_in' => 0, 'tokens_out' => 0]);
+        Http::assertSentCount(1);
         Http::assertSent(function ($r) use ($food) {
             $image = $r['messages'][1]['content'][1]['image_url'];
             $dimensions = getimagesizefromstring(base64_decode(substr($image['url'], strlen('data:image/jpeg;base64,'))));

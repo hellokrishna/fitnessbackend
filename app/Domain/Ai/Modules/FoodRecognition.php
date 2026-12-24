@@ -11,6 +11,7 @@ use App\Models\Food;
 use App\Models\Meal;
 use App\Models\Relationship;
 use App\Models\User;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Model;
 
 /** Client-owned: the photo and draft are never shown to the trainer; only the confirmed meal follows nutrition sharing. */
@@ -19,6 +20,10 @@ class FoodRecognition extends Module
     public const ACTOR = 'client';
 
     public const VERSION = 'v2';
+
+    private ?Collection $previewFoods = null;
+
+    private ?string $previewUser = null;
 
     public function rules(): array
     {
@@ -77,8 +82,13 @@ class FoodRecognition extends Module
     public function publish(AiRequest $request, array $output, array $decision, User $reviewer): ?Model
     {
         abort_if(empty($decision['meal_type']) || empty($decision['eaten_on']), 422, 'Choose the meal and date.');
-        $items = array_map(function ($c) use ($request) {
-            $food = ! empty($c['food_id']) ? $this->foods($request)->find($c['food_id']) : null;
+        $ids = collect($output['candidates'])->pluck('food_id')->filter()->unique();
+        $foods = $this->foods($request)->whereIn('id', $ids)->get()->keyBy('id');
+        if ($foods->count() !== $ids->count()) {
+            throw AiFailure::invalid('A selected food is no longer available.');
+        }
+        $items = array_map(function ($c) use ($foods) {
+            $food = $foods->get($c['food_id'] ?? '');
             $scale = fn ($v) => $v === null ? null : round($v * $c['servings'], 1);
             if ($food) {
                 return ['food_id' => $food->id, 'name' => $food->name, 'serving_label' => $food->serving_label, 'servings' => (float) $c['servings'],
@@ -102,12 +112,23 @@ class FoodRecognition extends Module
 
     public function labels(AiRequest $request, array $output): array
     {
-        return $this->foods($request)->orderBy('name')->limit(300)->pluck('name', 'id')->all();
+        return $this->preview($request)->pluck('name', 'id')->all();
     }
 
     public function catalogPreview(AiRequest $request): array
     {
-        return $this->foods($request)->orderBy('name')->limit(300)
-            ->get(['id', 'name', 'serving_label', 'kcal', 'protein_g', 'carbs_g', 'fat_g'])->keyBy('id')->all();
+        return $this->preview($request)->keyBy('id')->all();
+    }
+
+    /** Module instances are request-local; labels and nutrient previews share one fresh database read. */
+    private function preview(AiRequest $request): Collection
+    {
+        if ($this->previewFoods === null || $this->previewUser !== (string) $request->user_id) {
+            $this->previewUser = (string) $request->user_id;
+            $this->previewFoods = $this->foods($request)->orderBy('name')->limit(300)
+                ->get(['id', 'name', 'serving_label', 'kcal', 'protein_g', 'carbs_g', 'fat_g']);
+        }
+
+        return $this->previewFoods;
     }
 }

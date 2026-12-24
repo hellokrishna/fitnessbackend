@@ -5,7 +5,7 @@ namespace App\Models;
 class AiRequest extends Base
 {
     protected $casts = [
-        'input' => 'encrypted:array', 'output' => 'encrypted:array', 'approved_output' => 'encrypted:array', 'reviewed_at' => 'datetime',
+        'input' => 'encrypted:array', 'output' => 'encrypted:array', 'approved_output' => 'encrypted:array', 'reviewed_at' => 'datetime', 'cache_hit' => 'boolean',
     ];
 
     protected $hidden = ['image_path', 'input_hash'];

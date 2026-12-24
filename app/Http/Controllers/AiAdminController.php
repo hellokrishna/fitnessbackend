@@ -8,8 +8,10 @@ use App\Domain\Ai\Quota;
 use App\Models\AiQuota;
 use App\Models\AiRequest;
 use App\Models\PlatformPlan;
+use App\Models\SmartAiNote;
 use App\Models\TrainerProfile;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /** Operational metadata only: prompts, photos and drafts are never exposed to administrators. */
@@ -20,16 +22,20 @@ class AiAdminController extends Controller
         $data = $request->validate(['month' => 'nullable|date_format:Y-m']);
         $month = $data['month'] ?? Quota::period();
         $base = AiRequest::where('quota_period', $month);
-        $sums = 'count(*) as requests, coalesce(sum(tokens_in),0) as tokens_in, coalesce(sum(tokens_out),0) as tokens_out, round(avg(latency_ms)) as avg_latency_ms,'
+        $sums = 'count(*) as requests, coalesce(sum(tokens_in),0) as tokens_in, coalesce(sum(tokens_out),0) as tokens_out, coalesce(sum(cache_hit),0) as cache_hits, round(avg(latency_ms)) as avg_latency_ms,'
             ." sum(state = 'failed') as failed, sum(state = 'approved') as approved, sum(state = 'rejected') as rejected, sum(state = 'needs_review') as pending";
         $trainers = TrainerProfile::orderBy('display_name')->limit(500)->get();
         $byTrainer = (clone $base)->selectRaw("trainer_id, $sums")->groupBy('trainer_id')->get()->keyBy('trainer_id');
         $used = DB::table('ai_usage')->where('period', $month)->pluck('used', 'trainer_id');
+        $from = Carbon::parse($month.'-01', 'UTC')->startOfDay();
+        $smartFood = SmartAiNote::where('type', 'food')->where('created_at', '>=', $from)->where('created_at', '<', $from->copy()->addMonth())
+            ->selectRaw('count(*) as requests, coalesce(sum(cache_hit),0) as cache_hits, coalesce(sum(tokens_in),0) as tokens_in, coalesce(sum(tokens_out),0) as tokens_out, round(avg(latency_ms)) as avg_latency_ms')->first();
 
         return [
             'month' => $month,
             'provider' => ['configured' => $provider->configured(), 'host' => $provider->name(), 'model' => $provider->textModel(), 'vision_model' => $provider->visionModel()],
             'totals' => (clone $base)->selectRaw($sums)->first(),
+            'smart_ai_food' => $smartFood,
             'by_feature' => (clone $base)->selectRaw("feature, $sums")->groupBy('feature')->orderBy('feature')->get(),
             'trainers' => $trainers->map(fn ($t) => ['id' => $t->id, 'name' => $t->display_name, 'used' => (int) ($used[$t->id] ?? 0),
                 'quota' => Quota::limit($t), 'override' => AiQuota::where('scope', 'trainer')->where('scope_id', $t->id)->value('monthly_limit'),

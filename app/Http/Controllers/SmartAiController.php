@@ -6,6 +6,7 @@ use App\Domain\Access;
 use App\Domain\Account\ProofAlert;
 use App\Domain\Ai\AiFailure;
 use App\Domain\Ai\FoodMatch;
+use App\Domain\Ai\FoodPhotoCache;
 use App\Domain\Ai\Provider;
 use App\Domain\Ai\SafetyGuard;
 use App\Models\AiConsent;
@@ -51,7 +52,7 @@ class SmartAiController extends Controller
         'coach' => 'Answer the question in DATA as a supportive personal trainer, using the trainee details.',
     ];
 
-    public function __construct(private Provider $provider) {}
+    public function __construct(private Provider $provider, private FoodPhotoCache $photoCache) {}
 
     private function setting(string $key): ?string
     {
@@ -86,7 +87,7 @@ class SmartAiController extends Controller
             'payments' => SmartAiSubscription::where('client_id', $client->id)->latest()->orderByDesc('id')->limit(12)->get(),
             'used' => $this->used($client->id), 'limit' => self::MONTHLY_LIMIT,
             'notes' => (clone $notes)->where('type', '!=', 'food')->where('status', 'ready')->limit(20)->get(),
-            'food_drafts' => $drafts->map(fn ($n) => ['id' => $n->id, 'output' => $n->output,
+            'food_drafts' => $drafts->map(fn ($n) => ['id' => $n->id, 'output' => $n->output, 'cache_hit' => $n->cache_hit,
                 'labels' => (object) $catalog->pluck('name', 'id')->all(), 'catalog' => (object) $catalog->all()]),
         ];
     }
@@ -215,11 +216,14 @@ class SmartAiController extends Controller
         $note = $this->run($request, 'food', null, 'ai.food_recognition', function (ClientProfile $client, SmartAiNote $note) use ($request) {
             // Pixels only: location and device data are dropped before the photo leaves the server, and it is not kept.
             $image = AiController::sanitisedJpeg($request->file('photo')->getRealPath());
-            $result = $this->provider->complete(self::RULES.FoodMatch::instructions(), ['task' => 'meal photo'], $image,
-                fn (array $usage) => $note->update($usage));
-            SafetyGuard::check($result['data']);
 
-            return $this->valid(FoodMatch::draft($result['data'], $this->foodCatalog()), $this->foodRules());
+            return $this->photoCache->draft($client->id, 'smart_ai', self::RULES.FoodMatch::instructions(), ['task' => 'meal photo'], $image,
+                function (array $raw) use ($client) {
+                    abort_unless(SmartAiSubscription::activeUntil($client->id) && $client->user()->where('status', 'active')->exists(), 403, 'Smart AI is no longer available.');
+                    abort_if(Feature::where('key', 'ai.food_recognition')->where('global_enabled', false)->exists(), 403, 'This AI tool is switched off right now.');
+
+                    return $this->valid(FoodMatch::draft($raw, $this->foodCatalog()), $this->foodRules());
+                }, fn (array $usage) => $note->update($usage));
         });
 
         return response()->json($note, 201);
