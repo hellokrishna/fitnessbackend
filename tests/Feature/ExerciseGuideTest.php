@@ -7,6 +7,7 @@ use App\Models\ClientInvoice;
 use App\Models\ClientPackage;
 use App\Models\ClientProfile;
 use App\Models\Exercise;
+use App\Models\ExerciseGuide;
 use App\Models\PlatformPlan;
 use App\Models\Program;
 use App\Models\Relationship;
@@ -85,6 +86,76 @@ class ExerciseGuideTest extends TestCase
         $this->as($trainer)->post("/api/v1/trainer/guides/{$exercise->id}", [
             'video' => UploadedFile::fake()->create('squat.mov', 800, 'video/quicktime'),
         ], ['Accept' => 'application/json'])->assertSuccessful()->assertJsonPath('has_video', true);
+    }
+
+    public function test_a_saved_video_can_be_copied_onto_another_exercise(): void
+    {
+        Storage::fake('local');
+        [$trainer, $profile] = $this->trainer();
+        $client = $this->user('client');
+        $clientProfile = ClientProfile::create(['user_id' => $client->id]);
+        $rel = Relationship::create(['trainer_id' => $profile->id, 'client_id' => $clientProfile->id, 'status' => 'active', 'started_at' => now()]);
+        $squat = Exercise::where('name', 'Back squat')->first();
+        $press = Exercise::where('name', 'Bench press')->first();
+        $program = Program::create(['trainer_id' => $profile->id, 'name' => 'P', 'progression' => 'calendar', 'days' => []]);
+        $assignment = Assignment::create(['relationship_id' => $rel->id, 'program_id' => $program->id, 'program_version' => 1, 'name' => 'P', 'progression' => 'calendar', 'start_date' => now()->toDateString()]);
+        $workout = Workout::create(['assignment_id' => $assignment->id, 'relationship_id' => $rel->id, 'client_id' => $clientProfile->id, 'sequence_index' => 0,
+            'title' => 'Push', 'scheduled_date' => now()->toDateString(), 'exercises' => [['exercise_id' => $press->id, 'name' => $press->name, 'tracking_type' => 'strength', 'sets' => 2]]]);
+
+        $sourceId = $this->as($trainer)->post("/api/v1/trainer/guides/{$squat->id}", [
+            'video' => UploadedFile::fake()->create('squat.mp4', 800, 'video/mp4'), 'form_tips' => 'Chest up',
+        ], ['Accept' => 'application/json'])->assertSuccessful()->json('id');
+        $sourcePath = ExerciseGuide::find($sourceId)->video_path;
+
+        $copied = $this->as($trainer)->postJson("/api/v1/trainer/guides/{$press->id}", [
+            'how_to' => 'Lie on the bench', 'form_tips' => 'Brace', 'copy_video_from' => $sourceId,
+        ])->assertSuccessful()->assertJsonPath('has_video', true)->assertJsonPath('form_tips', 'Brace')->json();
+        $copiedPath = ExerciseGuide::find($copied['id'])->video_path;
+
+        $this->assertNotSame($sourcePath, $copiedPath);
+        Storage::disk('local')->assertExists($sourcePath);
+        Storage::disk('local')->assertExists($copiedPath);
+        $this->as($trainer)->get("/api/v1/guides/{$copied['id']}/video")->assertOk();
+
+        $this->as($trainer)->deleteJson("/api/v1/trainer/guides/$sourceId")->assertNoContent();
+        $this->as($trainer)->get("/api/v1/guides/{$copied['id']}/video")->assertOk();
+
+        $invoice = ClientInvoice::create(['relationship_id' => $rel->id, 'number' => 'INV-2', 'currency' => 'NPR', 'amount_minor' => 1000, 'terms' => []]);
+        ClientPackage::create(['relationship_id' => $rel->id, 'invoice_id' => $invoice->id, 'name' => 'Month', 'starts_at' => now(), 'expires_at' => now()->addMonth()]);
+        $this->as($client)->getJson("/api/v1/client/workouts/{$workout->id}")->assertOk()->assertJsonPath("guides.{$press->id}.form_tips", 'Brace');
+        $this->as($client)->getJson('/api/v1/client/videos')->assertOk()->assertJsonPath('guides.0.exercise.name', 'Bench press');
+    }
+
+    public function test_copying_another_trainers_saved_video_returns_404(): void
+    {
+        Storage::fake('local');
+        [$trainer] = $this->trainer();
+        [$other, $otherProfile] = $this->trainer();
+        $squat = Exercise::where('name', 'Back squat')->first();
+        $press = Exercise::where('name', 'Bench press')->first();
+        $sourceId = $this->as($trainer)->post("/api/v1/trainer/guides/{$squat->id}", [
+            'video' => UploadedFile::fake()->create('squat.mp4', 800, 'video/mp4'),
+        ], ['Accept' => 'application/json'])->assertSuccessful()->json('id');
+
+        $this->as($other)->postJson("/api/v1/trainer/guides/{$press->id}", [
+            'form_tips' => 'Brace', 'copy_video_from' => $sourceId,
+        ])->assertNotFound();
+        $this->assertSame(0, ExerciseGuide::where('trainer_id', $otherProfile->id)->count());
+    }
+
+    public function test_copying_a_guide_without_a_video_returns_422(): void
+    {
+        Storage::fake('local');
+        [$trainer] = $this->trainer();
+        $squat = Exercise::where('name', 'Back squat')->first();
+        $press = Exercise::where('name', 'Bench press')->first();
+        $sourceId = $this->as($trainer)->postJson("/api/v1/trainer/guides/{$squat->id}", ['form_tips' => 'Chest up'])
+            ->assertSuccessful()->json('id');
+
+        $this->as($trainer)->postJson("/api/v1/trainer/guides/{$press->id}", [
+            'form_tips' => 'Brace', 'copy_video_from' => $sourceId,
+        ])->assertUnprocessable()->assertJsonPath('message', 'Choose a saved video that you already added.');
+        $this->assertSame(1, ExerciseGuide::count());
     }
 
     /** @return array{User, TrainerProfile} */

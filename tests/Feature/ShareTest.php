@@ -74,6 +74,26 @@ class ShareTest extends TestCase
         $this->assertSame(['Balanced eating'], $row['diets']);
     }
 
+    public function test_a_trainer_can_preview_ready_made_meals_and_sessions_before_copying(): void
+    {
+        $trainer = $this->trainer('Tara');
+        $this->actingAs($trainer->user);
+
+        $starters = $this->getJson('/api/v1/trainer/starters')->assertOk()->json();
+        $diet = collect($starters['diets'])->firstWhere('key', 'balanced');
+        $workout = collect($starters['workouts'])->firstWhere('key', 'full-body');
+
+        $this->assertSame('Balanced eating', $diet['name']);
+        $this->assertSame('Breakfast', $diet['sections'][0]['title']);
+        $this->assertSame('A protein food, a whole grain and a fruit.', $diet['sections'][0]['guidance']);
+        $this->assertCount(4, $diet['sections']);
+        $this->assertSame('Full body, 3 days a week', $workout['name']);
+        $this->assertSame('Full body A', $workout['sessions'][0]['title']);
+        $this->assertSame('Goblet squat', $workout['sessions'][0]['exercises'][0]['name']);
+        $this->assertSame(0, MealTemplate::count());
+        $this->assertSame(0, Program::count());
+    }
+
     public function test_a_trainer_can_copy_a_ready_made_plan_to_edit(): void
     {
         $this->seed();

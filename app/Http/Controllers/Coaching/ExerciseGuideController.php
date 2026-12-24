@@ -10,6 +10,7 @@ use App\Models\ExerciseGuide;
 use App\Models\Relationship;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
 
 /** Trainer demonstration videos and form advice, shown to their trainees on every workout with that exercise. */
 class ExerciseGuideController extends Controller
@@ -47,6 +48,7 @@ class ExerciseGuideController extends Controller
             // mimes checks the file itself, and still accepts phone recordings whose type arrives blank.
             'video' => 'nullable|file|mimes:mp4,mov,m4v,webm|max:51200',
             'remove_video' => 'nullable|boolean',
+            'copy_video_from' => 'nullable|string',
         ]);
 
         $guide = ExerciseGuide::firstOrNew(['trainer_id' => $trainer->id, 'exercise_id' => $exercise]);
@@ -58,6 +60,22 @@ class ExerciseGuideController extends Controller
             $guide->video_path = $request->file('video')->store("guides/{$trainer->id}", 'local');
         } elseif ($request->boolean('remove_video')) {
             $guide->video_path = null;
+        } elseif ($from = $data['copy_video_from'] ?? null) {
+            // Copy the file so deleting the original tutorial does not remove this one.
+            $source = ExerciseGuide::where('trainer_id', $trainer->id)->whereKey($from)->first();
+            abort_unless($source, 404);
+            abort_unless($source->video_path || $source->video_url, 422, 'Choose a saved video that you already added.');
+            if ($source->id !== $guide->id) {
+                if ($source->video_path) {
+                    abort_unless(Storage::disk('local')->exists($source->video_path), 422, 'That saved video is missing. Upload it again.');
+                    $extension = pathinfo($source->video_path, PATHINFO_EXTENSION) ?: 'mp4';
+                    $dest = "guides/{$trainer->id}/".Str::uuid().'.'.$extension;
+                    abort_unless(Storage::disk('local')->copy($source->video_path, $dest), 422, 'Could not reuse that saved video. Try again.');
+                    $guide->video_path = $dest;
+                } else {
+                    $guide->video_url = $source->video_url;
+                }
+            }
         }
         abort_if(! $guide->video_path && ! array_filter($guide->only(self::TEXT)), 422, 'Add a video or some instructions first.');
         $guide->save();

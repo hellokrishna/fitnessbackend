@@ -74,16 +74,30 @@ class StarterTemplates
     public static function all(): array
     {
         $seeded = DB::table('catalog_seeds')->pluck('item_id', 'key');
-        $list = fn (array $set, string $type, array $covers) => collect($set)->map(fn ($s, $key) => ['key' => $key, 'name' => $s[0], 'description' => $s[1],
-            'image_url' => ($id = $seeded->get("$type:{$covers[$key]}")) ? "/api/v1/public/catalog/$type/$id" : null])->values()->all();
+        $image = fn (string $type, string $cover) => ($id = $seeded->get("$type:$cover")) ? "/api/v1/public/catalog/$type/$id" : null;
+        $workoutCovers = [
+            'full-body' => 'goblet-squat', 'push-pull-legs' => 'bench-press', 'fat-loss' => 'treadmill-walk',
+            'machine-gym' => 'leg-press', 'upper-lower' => 'back-squat', 'home' => 'push-up',
+            'strength' => 'deadlift', 'core-mobility' => 'plank',
+        ];
+        $dietCovers = ['balanced' => 'vegetable-curry', 'fat-loss' => 'green-salad', 'muscle-gain' => 'chicken-breast'];
 
         return [
-            'workouts' => $list(self::WORKOUTS, 'exercises', [
-                'full-body' => 'goblet-squat', 'push-pull-legs' => 'bench-press', 'fat-loss' => 'treadmill-walk',
-                'machine-gym' => 'leg-press', 'upper-lower' => 'back-squat', 'home' => 'push-up',
-                'strength' => 'deadlift', 'core-mobility' => 'plank',
-            ]),
-            'diets' => $list(self::DIETS, 'foods', ['balanced' => 'vegetable-curry', 'fat-loss' => 'green-salad', 'muscle-gain' => 'chicken-breast']),
+            'workouts' => collect(self::WORKOUTS)->map(fn ($s, $key) => [
+                'key' => $key, 'name' => $s[0], 'description' => $s[1],
+                'image_url' => $image('exercises', $workoutCovers[$key]),
+                'sessions' => collect($s[3])->map(fn ($session) => [
+                    'title' => $session[0],
+                    'exercises' => collect($session[1])->map(fn ($row) => [
+                        'name' => $row[0], 'sets' => $row[1], 'target' => $row[2], 'load' => $row[3] ?? null,
+                    ])->values()->all(),
+                ])->values()->all(),
+            ])->values()->all(),
+            'diets' => collect(self::DIETS)->map(fn ($s, $key) => [
+                'key' => $key, 'name' => $s[0], 'description' => $s[1],
+                'image_url' => $image('foods', $dietCovers[$key]),
+                'sections' => collect($s[2])->map(fn ($guidance, $title) => ['title' => $title, 'guidance' => $guidance])->values()->all(),
+            ])->values()->all(),
         ];
     }
 
