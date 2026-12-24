@@ -40,10 +40,11 @@ class SharedController extends Controller
         $ids = $this->relationshipIds($request);
         $blocks = ChatBlock::whereIn('relationship_id', $ids)->get()->groupBy('relationship_id');
 
-        return Relationship::with(['client.user:id,name', 'trainer:id,display_name'])->whereIn('id', $ids)->get()
+        return Relationship::with(['client.user:id,name,photo_path', 'trainer:id,user_id,display_name', 'trainer.user:id,photo_path'])->whereIn('id', $ids)->get()
             ->map(fn ($r) => [
                 'id' => $r->id, 'status' => $r->status,
                 'name' => $user->role === 'trainer' ? $r->client->user->name : $r->trainer->display_name,
+                'photo_url' => $user->role === 'trainer' ? $r->client->user->photoUrl() : $r->trainer->user->photoUrl(),
                 'unread' => Message::where('relationship_id', $r->id)->where('sender_id', '!=', $user->id)->whereNull('read_at')->count(),
                 'blocked' => $blocks->has($r->id),
                 'blocked_by_me' => (bool) $blocks->get($r->id)?->contains('blocker_id', $user->id),
@@ -82,8 +83,18 @@ class SharedController extends Controller
 
     public function appointments(Request $request)
     {
-        return Appointment::with(['relationship.client.user:id,name', 'relationship.trainer:id,display_name'])
-            ->whereIn('relationship_id', $this->relationshipIds($request))->orderByDesc('starts_at')->limit(100)->get();
+        return Appointment::with([
+            'relationship.client.user:id,name,photo_path',
+            'relationship.trainer:id,user_id,display_name',
+            'relationship.trainer.user:id,photo_path',
+        ])->whereIn('relationship_id', $this->relationshipIds($request))->orderByDesc('starts_at')->limit(100)->get()
+            ->map(function ($appointment) {
+                $row = $appointment->toArray();
+                $row['relationship']['client']['user']['photo_url'] = $appointment->relationship->client->user->photoUrl();
+                $row['relationship']['trainer']['photo_url'] = $appointment->relationship->trainer->user->photoUrl();
+
+                return $row;
+            });
     }
 
     public function slots(Request $request, string $id)

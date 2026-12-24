@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Account\Photo;
+use App\Models\Invitation;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\User;
@@ -48,6 +49,12 @@ class ProfilePhotoController extends Controller
         abort_unless($viewer->id === $user->id || $viewer->role === 'super_admin' || $this->connected($viewer, $user), 404);
 
         return $this->file($user, 'private, max-age=86400');
+    }
+
+    /** Serve a profile photo after another action has already authorised the viewer. */
+    public function serve(User $user, string $cache = 'private, max-age=300')
+    {
+        return $this->file($user, $cache);
     }
 
     public function trainers()
@@ -96,6 +103,14 @@ class ProfilePhotoController extends Controller
             return false;
         }
 
-        return Relationship::where('trainer_id', $trainer->id)->where('client_id', $client->id)->whereIn('status', ['active', 'requested'])->exists();
+        if (Relationship::where('trainer_id', $trainer->id)->where('client_id', $client->id)->whereIn('status', ['active', 'requested'])->exists()) {
+            return true;
+        }
+
+        // An emailed invitation lets the trainee see the trainer before they accept.
+        return $viewer->role === 'client'
+            && Invitation::where('trainer_id', $trainer->id)->where('email', $viewer->email)
+                ->whereNull('revoked_at')->where('expires_at', '>', now())
+                ->where(fn ($q) => $q->where('reusable', true)->orWhere('uses', 0))->exists();
     }
 }

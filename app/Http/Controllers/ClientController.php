@@ -79,10 +79,21 @@ class ClientController extends Controller
 
     public function previewInvite(string $token)
     {
-        $trainer = TrainerProfile::findOrFail($this->usableInvite($token)->trainer_id);
+        $trainer = TrainerProfile::with('user')->findOrFail($this->usableInvite($token)->trainer_id);
         abort_unless(Access::operational($trainer), 404, 'This trainer is not accepting trainees.');
 
-        return $trainer->only(['display_name', 'bio', 'specialties', 'experience']) + ['packages' => GrowthController::packagesOf($trainer)];
+        return $trainer->only(['display_name', 'bio', 'specialties', 'experience']) + [
+            'packages' => GrowthController::packagesOf($trainer),
+            'photo_url' => $trainer->user->photo_path ? "/api/v1/invitations/{$token}/photo?v=".$trainer->user->photoVersion() : null,
+        ];
+    }
+
+    public function previewInvitePhoto(string $token)
+    {
+        $trainer = TrainerProfile::with('user')->findOrFail($this->usableInvite($token)->trainer_id);
+        abort_unless(Access::operational($trainer), 404, 'This trainer is not accepting trainees.');
+
+        return app(ProfilePhotoController::class)->serve($trainer->user);
     }
 
     /** Invitations emailed to this trainee, so they can accept from the Trainer page without the original link. */

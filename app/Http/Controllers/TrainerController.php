@@ -151,8 +151,14 @@ class TrainerController extends Controller
         return [
             'active_clients' => $active->count(),
             'requests' => (clone $rels)->where('status', 'requested')->count(),
-            'upcoming' => Appointment::with('relationship.client.user:id,name')->where('trainer_id', $t->id)
-                ->whereIn('status', ['requested', 'confirmed'])->where('ends_at', '>=', now())->orderBy('starts_at')->limit(5)->get(),
+            'upcoming' => Appointment::with('relationship.client.user:id,name,photo_path')->where('trainer_id', $t->id)
+                ->whereIn('status', ['requested', 'confirmed'])->where('ends_at', '>=', now())->orderBy('starts_at')->limit(5)->get()
+                ->map(function ($appointment) {
+                    $row = $appointment->toArray();
+                    $row['relationship']['client']['user']['photo_url'] = $appointment->relationship->client->user->photoUrl();
+
+                    return $row;
+                }),
             'todays_workouts' => Workout::whereIn('relationship_id', $active)->whereDate('scheduled_date', now($t->timezone)->toDateString())->count(),
             'missed_workouts' => Workout::whereIn('relationship_id', $active)->where('status', 'missed')->where('scheduled_date', '>=', now()->subDays(7))->count(),
             'awaiting_review' => Workout::whereIn('relationship_id', $active)->whereIn('status', ['completed', 'partial'])->whereNull('trainer_review')->count(),
@@ -167,10 +173,12 @@ class TrainerController extends Controller
         $status = $request->string('status', 'active')->toString();
         $q = $request->string('q')->toString();
 
-        return Relationship::with('client.user:id,name,email')->where('trainer_id', $t->id)->where('status', $status)
+        return Relationship::with('client.user:id,name,email,photo_path')->where('trainer_id', $t->id)->where('status', $status)
             ->when($q !== '', fn ($query) => $query->whereHas('client.user', fn ($u) => $u->where('name', 'like', "%$q%")))
             ->latest()->paginate(min(500, max(1, $request->integer('per_page', 25))))->through(fn ($r) => [
                 'id' => $r->id, 'status' => $r->status, 'name' => $r->client->user->name, 'email' => $r->client->user->email,
+                // Photos are visible while the request is open or the connection is active.
+                'photo_url' => in_array($r->status, ['active', 'requested'], true) ? $r->client->user->photoUrl() : null,
                 'started_at' => $r->started_at,
                 // Last activity = most recent completed workout.
                 'last_workout_at' => $r->status === 'active' ? Workout::where('relationship_id', $r->id)->max('completed_at') : null,
@@ -499,7 +507,7 @@ class TrainerController extends Controller
                 ->whereDate('scheduled_date', '>=', $from)->whereDate('scheduled_date', '<=', $today)->get(['status', 'scheduled_date']);
 
             return [
-                'id' => $rel->id, 'name' => $rel->client->user->name,
+                'id' => $rel->id, 'name' => $rel->client->user->name, 'photo_url' => $rel->client->user->photoUrl(),
                 'programs' => Assignment::where('relationship_id', $rel->id)->where('status', 'active')->pluck('name'),
                 'diets' => MealTemplateAssignment::where('relationship_id', $rel->id)->where('status', 'active')->get()->map(fn ($a) => $a->snapshot['name']),
                 'planned' => $workouts->count(),
@@ -590,7 +598,13 @@ class TrainerController extends Controller
     {
         $t = Access::trainer($request->user());
 
-        return ClientInvoice::with(['proofs', 'payments', 'relationship.client.user:id,name'])
-            ->whereHas('relationship', fn ($q) => $q->where('trainer_id', $t->id))->latest()->paginate(30);
+        return ClientInvoice::with(['proofs', 'payments', 'relationship.client.user:id,name,photo_path'])
+            ->whereHas('relationship', fn ($q) => $q->where('trainer_id', $t->id))->latest()->paginate(30)
+            ->through(function ($invoice) {
+                $row = $invoice->toArray();
+                $row['relationship']['client']['user']['photo_url'] = $invoice->relationship->client->user->photoUrl();
+
+                return $row;
+            });
     }
 }

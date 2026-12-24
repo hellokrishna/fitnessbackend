@@ -25,6 +25,7 @@ Route::prefix('v1')->group(function () {
         Route::post('auth/password/forgot', [AuthController::class, 'forgot']);
         Route::post('auth/password/reset', [AuthController::class, 'reset']);
         Route::get('invitations/{token}/preview', [ClientController::class, 'previewInvite']);
+        Route::get('invitations/{token}/photo', [ClientController::class, 'previewInvitePhoto']);
     });
     Route::get('public/trainers/{trainer}/packages', [GrowthController::class, 'publicPackages'])->middleware('throttle:api');
     Route::get('auth/verify/{id}/{hash}', [AuthController::class, 'verify'])->middleware('throttle:api')->name('verification.verify'); // the signature is checked in the controller

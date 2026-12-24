@@ -2,9 +2,11 @@
 
 namespace Tests\Feature;
 
+use App\Models\ClientProfile;
+use App\Models\PlatformPlan;
+use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\TrainerSubscription;
-use App\Models\PlatformPlan;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
@@ -55,5 +57,54 @@ class ProfilePhotoTest extends TestCase
         $this->get("/api/v1/photos/{$owner->id}")->assertOk();
         [$stranger] = $this->trainer(false);
         $this->actingAs($stranger)->getJson("/api/v1/photos/{$owner->id}")->assertNotFound();
+    }
+
+    public function test_connected_trainer_and_trainee_see_each_others_profile_photos(): void
+    {
+        Storage::fake('local');
+        [$trainerUser, $trainer] = $this->trainer(false);
+        $trainee = User::factory()->create();
+        $trainee->forceFill(['role' => 'client', 'status' => 'active'])->save();
+        $client = ClientProfile::create(['user_id' => $trainee->id, 'timezone' => 'Asia/Kathmandu']);
+        $relationship = Relationship::create([
+            'trainer_id' => $trainer->id, 'client_id' => $client->id, 'status' => 'active', 'started_at' => now(),
+        ]);
+
+        $this->actingAs($trainerUser)->post('/api/v1/account/photo', ['photo' => UploadedFile::fake()->image('coach.jpg', 120, 120)])->assertOk();
+        $this->actingAs($trainee)->post('/api/v1/account/photo', ['photo' => UploadedFile::fake()->image('trainee.jpg', 120, 120)])->assertOk();
+
+        $traineePhoto = $trainee->fresh()->photoUrl();
+        $trainerPhoto = $trainerUser->fresh()->photoUrl();
+
+        $this->actingAs($trainerUser->fresh())->getJson('/api/v1/trainer/clients')->assertOk()
+            ->assertJsonPath('data.0.id', $relationship->id)
+            ->assertJsonPath('data.0.photo_url', $traineePhoto);
+        $this->actingAs($trainerUser->fresh())->getJson('/api/v1/trainer/tracking')->assertOk()
+            ->assertJsonPath('0.photo_url', $traineePhoto);
+        $this->actingAs($trainerUser->fresh())->get($traineePhoto)->assertOk();
+
+        $this->actingAs($trainee->fresh())->getJson('/api/v1/client/connections')->assertOk()
+            ->assertJsonPath('0.trainer.photo_url', $trainerPhoto);
+        $this->actingAs($trainee->fresh())->getJson('/api/v1/threads')->assertOk()
+            ->assertJsonPath('0.photo_url', $trainerPhoto);
+        $this->actingAs($trainee->fresh())->get($trainerPhoto)->assertOk();
+
+        [$stranger] = $this->trainer(false);
+        $this->actingAs($stranger)->getJson("/api/v1/photos/{$trainee->id}")->assertNotFound();
+    }
+
+    public function test_invite_preview_shows_the_trainer_photo_before_connecting(): void
+    {
+        Storage::fake('local');
+        [$trainerUser] = $this->trainer(false);
+        $this->actingAs($trainerUser)->post('/api/v1/account/photo', ['photo' => UploadedFile::fake()->image('coach.jpg', 120, 120)])->assertOk();
+        $url = $this->actingAs($trainerUser->fresh())->postJson('/api/v1/trainer/invitations', [])->assertOk()->json('url');
+        $token = basename(parse_url($url, PHP_URL_PATH));
+
+        $this->app['auth']->forgetGuards();
+        $preview = $this->getJson("/api/v1/invitations/{$token}/preview")->assertOk()->json();
+        $this->assertNotEmpty($preview['photo_url']);
+        $this->get($preview['photo_url'])->assertOk();
+        $this->getJson('/api/v1/invitations/not-a-real-token/photo')->assertNotFound();
     }
 }
