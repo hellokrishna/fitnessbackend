@@ -23,13 +23,15 @@ class RewardController extends Controller
     public function show(Request $request)
     {
         $t = Access::trainer($request->user(), false);
+        Points::settleInvites($t);
         $rules = Points::rules();
 
         return [
             ...Points::wallet($t->id),
-            'invite_url' => config('nexis.frontend_url').'/signup?role=trainer&ref='.Points::trainerCode($t),
-            'invited' => TrainerProfile::where('referred_by_trainer', $t->id)->count(),
+            'invite_url' => config('nexis.frontend_url').'/signup?ref='.Points::trainerCode($t),
+            'invited' => Points::invitedCount($t),
             'referral_points' => $rules['trainer_referral'],
+            'trainee_points' => $rules['trainer_trainee'],
             'welcome_points' => $rules['trainer_welcome'],
             'value_minor' => $rules['value_minor'],
             'max_percent' => $rules['max_percent'],
@@ -59,20 +61,20 @@ class RewardController extends Controller
             $request->merge(['email' => Str::lower(trim($request->input('email')))]);
         }
         $email = $request->validate(['email' => 'required|email|max:190'])['email'];
-        abort_if($email === $user->email, 422, 'Enter the email of another trainer.');
-        abort_unless($user->email_verified_at, 403, 'Verify your own email address first, then invite trainers.');
+        abort_if($email === $user->email, 422, 'Enter the email of the person you are inviting.');
+        abort_unless($user->email_verified_at, 403, 'Verify your own email address first, then send invitations.');
         abort_unless(GrowthController::canEmail(), 503, 'No email provider is configured, so email cannot be sent.');
         abort_unless(RateLimiter::attempt("trainer-invites:{$user->id}", self::INVITES_PER_DAY, fn () => true, 86400), 429,
             'You can invite up to '.self::INVITES_PER_DAY.' trainers a day. Try again tomorrow.');
 
         // Same message whether or not the address has an account, so this cannot be used to find out.
         $code = Points::trainerCode($t);
-        $link = config('nexis.frontend_url')."/signup?role=trainer&ref=$code&email=".urlencode($email);
+        $link = config('nexis.frontend_url')."/signup?ref=$code&email=".urlencode($email);
         $welcome = Points::rule('trainer_welcome');
-        $bonus = $welcome > 0 ? "\n\nYou get $welcome reward points after your first Nexis payment." : '';
+        $bonus = $welcome > 0 ? "\n\nIf you join as a trainer, you get $welcome welcome points after you verify your email." : '';
         try {
-            Mail::raw("{$t->display_name} invited you to coach your trainees on Nexis.\n\nCreate your trainer account here:\n$link$bonus"
-                ."\n\nAlready have a trainer account? Sign in and enter the code $code on your billing page."
+            Mail::raw("{$t->display_name} invited you to Nexis. You can join as a trainer or as a trainee.\n\nCreate your account here:\n$link$bonus"
+                ."\n\nAlready have a trainer account? Sign in and enter the code $code on Invite & rewards."
                 ."\n\nIf you were not expecting this, you can ignore it.",
                 fn ($m) => $m->to($email)->replyTo($user->email, $t->display_name)->subject("{$t->display_name} invited you to Nexis"));
         } catch (\Throwable $e) {
@@ -99,6 +101,7 @@ class RewardController extends Controller
             'referral' => 'required|integer|between:0,10000',
             'trainer_referral' => 'required|integer|between:0,100000',
             'trainer_welcome' => 'required|integer|between:0,100000',
+            'trainer_trainee' => 'required|integer|between:0,100000',
             'value_minor' => 'required|integer|between:1,100000',
             'max_percent' => 'required|integer|between:0,90',
         ]);

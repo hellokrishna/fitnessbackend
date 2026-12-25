@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Account\Legal;
+use App\Domain\Points;
 use App\Models\AccountSecurity;
 use App\Models\ClientProfile;
 use App\Models\TrainerProfile;
@@ -46,6 +47,7 @@ class GoogleController extends Controller
         $request->session()->put('google_oauth', [
             'state' => $state, 'verifier' => $verifier, 'intent' => $intent, 'user' => $user?->id,
             'role' => in_array($request->query('role'), ['trainer', 'client'], true) ? $request->query('role') : null,
+            'ref' => is_string($ref = $request->query('ref')) && preg_match('/^[A-Za-z0-9]{3,20}$/', $ref) ? Str::upper($ref) : null,
             // Only same-site paths are followed.
             'next' => preg_match('#^/(?![/\\\\])[\w\-./?=&]*$#', $next) ? $next : null,
         ]);
@@ -117,7 +119,7 @@ class GoogleController extends Controller
             if ($saved['intent'] !== 'signup' || ! $saved['role']) {
                 return $this->back('/signup?google=no_account');
             }
-            $user = $this->create($saved['role'], $email, (string) ($profile['name'] ?? Str::before($email, '@')), $sub);
+            $user = $this->create($saved['role'], $email, (string) ($profile['name'] ?? Str::before($email, '@')), $sub, $saved['ref'] ?? null);
             if ($user->role === 'trainer') {
                 Access::notifyAdmins("New trainer signed up: {$user->name}", "/admin/trainers/{$user->trainer->id}");
             }
@@ -138,16 +140,18 @@ class GoogleController extends Controller
         });
     }
 
-    private function create(string $role, string $email, string $name, string $sub): User
+    private function create(string $role, string $email, string $name, string $sub, ?string $ref = null): User
     {
-        return DB::transaction(function () use ($role, $email, $name, $sub) {
+        return DB::transaction(function () use ($role, $email, $name, $sub, $ref) {
             $user = new User(['name' => Str::limit($name, 100, ''), 'email' => $email, 'password' => Str::random(48)]);
             $user->role = $role; // only trainer or client can reach here
             $user->email_verified_at = now();
             $user->save();
-            $role === 'trainer'
-                ? TrainerProfile::create(['user_id' => $user->id, 'display_name' => $user->name])
-                : ClientProfile::create(['user_id' => $user->id]);
+            if ($role === 'trainer') {
+                Points::linkTrainer(TrainerProfile::create(['user_id' => $user->id, 'display_name' => $user->name]), $ref);
+            } else {
+                Points::linkClient(ClientProfile::create(['user_id' => $user->id]), $ref);
+            }
             AccountSecurity::create([
                 'user_id' => $user->id, 'google_sub' => $sub, 'password_set' => false,
                 'terms_version' => Legal::document('terms')['version'], 'privacy_version' => Legal::document('privacy')['version'],

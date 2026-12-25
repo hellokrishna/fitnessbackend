@@ -23,5 +23,6 @@ return [
         'referral' => 100, // trainee's referred friend buys a package
         'trainer_referral' => (int) env('NEXIS_POINTS_TRAINER_REFERRAL', 500),
         'trainer_welcome' => (int) env('NEXIS_POINTS_TRAINER_WELCOME', 200),
+        'trainer_trainee' => (int) env('NEXIS_POINTS_TRAINER_TRAINEE', 100), // invited person joins as a trainee
     ],
 ];

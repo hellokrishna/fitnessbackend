@@ -140,7 +140,8 @@ class RewardTest extends TestCase
         $invited = $this->trainer(false);
         $this->as($invited->user)->postJson('/api/v1/trainer/rewards/code', ['code' => $code])->assertOk();
         $this->as($inviter->user)->postJson('/api/v1/trainer/rewards/code', ['code' => $code])->assertStatus(422);
-        $this->assertSame(0, Points::balance($inviter->id));
+        $this->assertSame(500, Points::balance($inviter->id));
+        $this->assertSame(200, Points::balance($invited->id));
 
         $plan = PlatformPlan::create(['name' => 'Pro', 'billing_interval' => 'monthly', 'price_minor' => 200000]);
         $subscribe = fn (TrainerProfile $t) => PlatformInvoice::findOrFail(
@@ -178,7 +179,7 @@ class RewardTest extends TestCase
 
     public function test_only_the_super_admin_sets_how_many_points_each_action_gets(): void
     {
-        $rules = ['workout' => 25, 'purchase' => 60, 'referral' => 120, 'trainer_referral' => 800, 'trainer_welcome' => 300, 'value_minor' => 200, 'max_percent' => 40];
+        $rules = ['workout' => 25, 'purchase' => 60, 'referral' => 120, 'trainer_referral' => 800, 'trainer_welcome' => 300, 'trainer_trainee' => 150, 'value_minor' => 200, 'max_percent' => 40];
         $t = $this->trainer();
         $this->as($t->user)->postJson('/api/v1/admin/reward-rules', $rules)->assertForbidden();
         $t->forceFill(['rewards_on' => true])->save();
@@ -193,10 +194,40 @@ class RewardTest extends TestCase
         $this->as($t->user)->getJson('/api/v1/trainer/rewards')->assertJsonPath('referral_points', 800)->assertJsonPath('client_rules.points_workout', 25);
     }
 
+    public function test_invitation_points_follow_whether_the_person_joins_as_trainer_or_trainee(): void
+    {
+        $inviter = $this->trainer(false);
+        $code = Points::trainerCode($inviter);
+        $origin = ['Origin' => config('nexis.frontend_url')];
+        $signup = fn (string $role, string $email) => $this->postJson('/api/v1/auth/register', [
+            'name' => 'Invited '.$role, 'email' => $email, 'password' => 'password-123456',
+            'password_confirmation' => 'password-123456', 'role' => $role, 'accept_terms' => true, 'ref' => $code,
+        ], $origin)->assertCreated();
+        $verify = function (string $email) {
+            $user = User::where('email', $email)->firstOrFail();
+            $this->get(\Illuminate\Support\Facades\URL::temporarySignedRoute('verification.verify', now()->addHour(),
+                ['id' => $user->id, 'hash' => sha1($user->email)], absolute: false))->assertRedirect();
+        };
+
+        $signup('trainer', 'joined-trainer@example.test');
+        $signup('client', 'joined-trainee@example.test');
+        $this->assertSame(0, Points::balance($inviter->id));
+
+        $verify('joined-trainer@example.test');
+        $this->assertSame(500, Points::balance($inviter->id));
+        $this->assertSame(200, Points::balance(TrainerProfile::where('user_id', User::where('email', 'joined-trainer@example.test')->value('id'))->value('id')));
+
+        $verify('joined-trainee@example.test');
+        $this->assertSame(600, Points::balance($inviter->id));
+        $this->as($inviter->user)->getJson('/api/v1/trainer/rewards')->assertOk()
+            ->assertJsonPath('invited', 2)->assertJsonPath('trainee_points', 100)->assertJsonPath('balance', 600);
+        $this->assertSame($inviter->id, User::where('email', 'joined-trainee@example.test')->first()->client->referred_by_trainer);
+    }
+
     public function test_a_trainer_emails_an_invitation_to_another_trainer(): void
     {
         $t = $this->trainer(false);
-        Mail::shouldReceive('raw')->once()->withArgs(fn (string $body) => str_contains($body, 'role=trainer&ref=') && str_contains($body, 'email=new%40example.test'));
+        Mail::shouldReceive('raw')->once()->withArgs(fn (string $body) => str_contains($body, 'signup?ref=') && str_contains($body, 'email=new%40example.test') && str_contains($body, 'trainer or as a trainee'));
 
         $this->as($t->user)->postJson('/api/v1/trainer/rewards/invite', ['email' => ' New@Example.test '])->assertOk()->assertJsonPath('sent', 'new@example.test');
         $this->as($t->user)->postJson('/api/v1/trainer/rewards/invite', ['email' => $t->user->email])->assertStatus(422);

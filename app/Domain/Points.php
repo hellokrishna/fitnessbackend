@@ -3,10 +3,12 @@
 namespace App\Domain;
 
 use App\Models\ClientInvoice;
+use App\Models\ClientProfile;
 use App\Models\PlatformInvoice;
 use App\Models\PlatformSetting;
 use App\Models\Relationship;
 use App\Models\TrainerProfile;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -171,23 +173,79 @@ class Points
             return false;
         }
         $trainer->forceFill(['referred_by_trainer' => $by->id])->save();
+        self::trainerJoined($trainer->fresh());
 
         return true;
     }
 
-    /** Points are given when the invited trainer pays, so empty sign-ups earn nothing. */
-    public static function trainerPaid(TrainerProfile $trainer): void
+    /** Attach an invited trainee to the trainer whose code they used. */
+    public static function linkClient(ClientProfile $client, ?string $code): bool
     {
-        if (! $trainer->referred_by_trainer || ! ($by = TrainerProfile::find($trainer->referred_by_trainer))) {
+        $by = $code ? TrainerProfile::where('trainer_code', Str::upper(trim($code)))->first() : null;
+        if (! $by || $client->referred_by_trainer || $by->user_id === $client->user_id) {
+            return false;
+        }
+        $client->forceFill(['referred_by_trainer' => $by->id])->save();
+        self::traineeJoined($client->fresh());
+
+        return true;
+    }
+
+    /** Award invitation points once the invited account has a verified email. */
+    public static function joined(User $user): void
+    {
+        if ($user->role === 'trainer' && $user->trainer) {
+            self::trainerJoined($user->trainer);
+        }
+        if ($user->role === 'client' && $user->client) {
+            self::traineeJoined($user->client);
+        }
+    }
+
+    /** Give any verified invitees who joined before their points were recorded. */
+    public static function settleInvites(TrainerProfile $inviter): void
+    {
+        TrainerProfile::with('user')->where('referred_by_trainer', $inviter->id)->get()
+            ->each(fn (TrainerProfile $trainer) => self::trainerJoined($trainer));
+        ClientProfile::with('user')->where('referred_by_trainer', $inviter->id)->get()
+            ->each(fn (ClientProfile $client) => self::traineeJoined($client));
+    }
+
+    public static function invitedCount(TrainerProfile $trainer): int
+    {
+        return TrainerProfile::where('referred_by_trainer', $trainer->id)->count()
+            + ClientProfile::where('referred_by_trainer', $trainer->id)->count();
+    }
+
+    /** Points follow the role the invited person chose, once their email is verified. */
+    public static function trainerJoined(TrainerProfile $trainer): void
+    {
+        $trainer->loadMissing('user');
+        if (! $trainer->referred_by_trainer || ! $trainer->user?->hasVerifiedEmail()
+            || ! ($by = TrainerProfile::find($trainer->referred_by_trainer))) {
             return;
         }
-        // The first payment only, so a renewal never pays out again after the rules change.
-        if (PlatformInvoice::where('trainer_id', $trainer->id)->where('status', 'paid')->count() !== 1) {
-            return;
-        }
-        if ($earned = self::award($by->id, "trainer-referral:{$trainer->id}", 'trainer_referral', 'A trainer you invited subscribed')) {
-            Access::notify($by->user_id, "You earned $earned points: a trainer you invited subscribed", '/trainer/billing');
+        if ($earned = self::award($by->id, "trainer-referral:{$trainer->id}", 'trainer_referral', 'A trainer you invited joined')) {
+            Access::notify($by->user_id, "You earned $earned points: a trainer you invited joined", '/trainer/rewards');
         }
         self::award($trainer->id, "trainer-welcome:{$trainer->id}", 'trainer_welcome', 'Welcome bonus for joining by invitation');
+    }
+
+    public static function traineeJoined(ClientProfile $client): void
+    {
+        $client->loadMissing('user');
+        if (! $client->referred_by_trainer || ! $client->user?->hasVerifiedEmail()
+            || ! ($by = TrainerProfile::find($client->referred_by_trainer))) {
+            return;
+        }
+        if ($earned = self::award($by->id, "trainer-trainee:{$client->id}", 'trainer_trainee', 'A trainee you invited joined')) {
+            Access::notify($by->user_id, "You earned $earned points: a trainee you invited joined", '/trainer/rewards');
+        }
+    }
+
+    /** Kept so a later payment still records points if verification was missed. */
+    public static function trainerPaid(TrainerProfile $trainer): void
+    {
+        self::trainerJoined($trainer);
     }
 }

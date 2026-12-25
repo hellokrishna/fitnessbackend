@@ -65,7 +65,8 @@ class AuthController extends Controller
                 $profile = TrainerProfile::create(['user_id' => $user->id, 'display_name' => $user->name]);
                 Points::linkTrainer($profile, $data['ref'] ?? null); // an unknown code never blocks sign-up
             } else {
-                ClientProfile::create(['user_id' => $user->id]);
+                $profile = ClientProfile::create(['user_id' => $user->id]);
+                Points::linkClient($profile, $data['ref'] ?? null);
             }
             AccountSecurity::create([
                 'user_id' => $user->id, 'terms_version' => Legal::document('terms')['version'], 'privacy_version' => Legal::document('privacy')['version'],
@@ -201,6 +202,7 @@ class AuthController extends Controller
         if (! $user->hasVerifiedEmail()) {
             $user->markEmailAsVerified();
         }
+        Points::joined($user->fresh());
 
         return redirect(config('nexis.frontend_url').'/login?verified=1');
     }
@@ -239,6 +241,7 @@ class AuthController extends Controller
             if (! $user->hasVerifiedEmail()) {
                 $user->markEmailAsVerified();
             }
+            Points::joined($user->fresh());
             DB::table('sessions')->where('user_id', $user->id)->delete();
             PushSubscription::where('user_id', $user->id)->delete();
             // A reset is how someone takes an account back, so devices added by anyone else must go too.
