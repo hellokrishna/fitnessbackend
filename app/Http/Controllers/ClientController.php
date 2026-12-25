@@ -303,9 +303,11 @@ class ClientController extends Controller
         if ($period === 'available') {
             $mine->orderByRaw("case when status = 'in_progress' then 0 when scheduled_date = ? then 1 else 2 end", [$today]);
         }
+
         return $mine->orderBy('scheduled_date', in_array($period, ['available', 'today', 'upcoming'], true) ? 'asc' : 'desc')
             ->orderBy('sequence_index')->orderBy('id')->paginate(40, ['*'], 'page', $page);
     }
+
     private function ownWorkout(Request $request, string $id): Workout
     {
         return Workout::where('client_id', Access::client($request->user())->id)->findOrFail($id);
@@ -487,6 +489,7 @@ class ClientController extends Controller
     {
         $data = $request->validate(['date' => 'nullable|date_format:Y-m-d']);
         $query = Meal::where('client_id', Access::client($request->user())->id)->orderByDesc('eaten_on')->latest();
+
         return isset($data['date']) ? $query->whereDate('eaten_on', $data['date'])->get() : $query->limit(60)->get();
     }
 
@@ -630,16 +633,10 @@ class ClientController extends Controller
         $client = Access::client($request->user());
         $rels = Relationship::where('client_id', $client->id)->get();
         $active = $rels->firstWhere('status', 'active');
-        $balance = $active ? Points::balance($active->id) : 0;
-        $rules = Points::rules();
+        $wallet = $active ? Points::clientWallet($active) : null;
 
         return [
-            'points' => $active && ($active->trainer->rewards_on || $balance > 0) ? [
-                'rewards_on' => (bool) $active->trainer->rewards_on, 'points_workout' => $rules['workout'],
-                'points_referral' => $rules['referral'], 'points_purchase' => $rules['purchase'],
-                'balance' => $balance, 'value_minor' => $rules['value_minor'],
-                'max_percent' => $rules['max_percent'], 'history' => Points::history($active->id),
-            ] : null,
+            'points' => $wallet && ($wallet['rewards_on'] || $wallet['balance'] > 0) ? $wallet : null,
             'packages' => $active ? Package::where('trainer_id', $active->trainer_id)->where('is_active', true)->orderBy('price_minor')->get()
                 ->map(fn ($p) => $p->toArray() + ['discount_minor' => Discounts::for($active, $p)['discount_minor']]) : [],
             'methods' => $active ? PaymentMethod::where('trainer_id', $active->trainer_id)->where('is_active', true)->get() : [],

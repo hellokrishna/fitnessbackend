@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Domain\Access;
 use App\Domain\Account\Notifier;
 use App\Domain\Discounts;
+use App\Domain\Points;
 use App\Models\Invitation;
 use App\Models\Package;
 use App\Models\PromoCode;
@@ -135,7 +136,7 @@ class GrowthController extends Controller
         $rel = Relationship::with('trainer')->where('client_id', $client->id)->where('status', 'active')->first();
         // Without a trainer there is nobody to refer to, so friends are simply invited to sign up.
         if (! $rel) {
-            return ['url' => self::signupLink(), 'trainer_name' => null, 'percent' => 0, 'joined' => 0, 'email_ready' => self::canEmail()];
+            return ['url' => self::signupLink(), 'trainer_name' => null, 'percent' => 0, 'joined' => 0, 'email_ready' => self::canEmail(), 'points' => Points::clientWallet(null)];
         }
 
         return [
@@ -144,6 +145,7 @@ class GrowthController extends Controller
             'trainer_name' => $rel->trainer->display_name,
             'percent' => (int) $rel->trainer->referral_percent,
             'joined' => Relationship::where('referred_by', $rel->id)->count(),
+            'points' => Points::clientWallet($rel),
         ];
     }
 

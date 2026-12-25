@@ -26,8 +26,7 @@ class RewardController extends Controller
         $rules = Points::rules();
 
         return [
-            'balance' => Points::balance($t->id),
-            'history' => Points::history($t->id),
+            ...Points::wallet($t->id),
             'invite_url' => config('nexis.frontend_url').'/signup?role=trainer&ref='.Points::trainerCode($t),
             'invited' => TrainerProfile::where('referred_by_trainer', $t->id)->count(),
             'referral_points' => $rules['trainer_referral'],

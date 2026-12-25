@@ -40,6 +40,32 @@ class Points
         return (int) DB::table('point_entries')->where('owner_id', $owner)->sum('delta');
     }
 
+    /** Net collected and redeemed points, including reversals and returned reservations. */
+    public static function wallet(string $owner): array
+    {
+        $totals = DB::table('point_entries')->where('owner_id', $owner)
+            ->selectRaw('COALESCE(SUM(delta), 0) AS balance, COALESCE(SUM(CASE WHEN ref LIKE ? THEN -delta ELSE 0 END), 0) AS redeemed', ['redeem:%'])
+            ->first();
+        $balance = (int) $totals->balance;
+        $redeemed = (int) $totals->redeemed;
+
+        return ['balance' => $balance, 'collected' => $balance + $redeemed, 'redeemed' => $redeemed, 'history' => self::history($owner)];
+    }
+
+    public static function clientWallet(?Relationship $relationship): array
+    {
+        $rules = self::rules();
+
+        return [
+            'rewards_on' => (bool) $relationship?->trainer->rewards_on,
+            'points_workout' => $rules['workout'],
+            'points_referral' => $rules['referral'],
+            'points_purchase' => $rules['purchase'],
+            'value_minor' => $rules['value_minor'],
+            'max_percent' => $rules['max_percent'],
+        ] + ($relationship ? self::wallet($relationship->id) : ['balance' => 0, 'collected' => 0, 'redeemed' => 0, 'history' => []]);
+    }
+
     public static function held(string $owner, string $ref): int
     {
         return (int) DB::table('point_entries')->where('owner_id', $owner)->where('ref', $ref)->sum('delta');

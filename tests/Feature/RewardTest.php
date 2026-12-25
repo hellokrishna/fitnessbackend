@@ -94,11 +94,19 @@ class RewardTest extends TestCase
         $this->assertSame(50, Points::balance($friend->id));
         $this->assertSame(100, Points::balance($referrer->id));
 
+        $this->as($referrer->client->user)->getJson('/api/v1/client/referral')->assertOk()
+            ->assertJsonPath('joined', 1)->assertJsonPath('points.rewards_on', true)
+            ->assertJsonPath('points.balance', 100)->assertJsonPath('points.collected', 100)->assertJsonPath('points.redeemed', 0)
+            ->assertJsonPath('points.points_referral', 100);
+
         // Rs 1 a point: 100 points take Rs 100 off, and are only taken once.
         $invoice = $this->buy($referrer, $package, ['use_points' => true]);
         $this->assertSame(90000, $invoice->amount_minor);
         $this->assertSame(90000, $this->buy($referrer, $package, ['use_points' => true])->amount_minor);
         $this->assertSame(0, Points::balance($referrer->id));
+
+        $this->as($referrer->client->user)->getJson('/api/v1/client/billing')->assertOk()
+            ->assertJsonPath('points.balance', 0)->assertJsonPath('points.collected', 100)->assertJsonPath('points.redeemed', 100);
 
         Refunds::void($invoice, 'wrong package', $t->user);
         $this->assertSame(100, Points::balance($referrer->id));
@@ -143,14 +151,29 @@ class RewardTest extends TestCase
 
         $this->assertSame(500, Points::balance($inviter->id));
         $this->assertSame(200, Points::balance($invited->id));
+        $this->as($inviter->user)->getJson('/api/v1/trainer/rewards')->assertOk()->assertJsonPath('invited', 1)
+            ->assertJsonPath('balance', 500)->assertJsonPath('collected', 500)->assertJsonPath('redeemed', 0);
 
         $invoice = $subscribe($inviter);
         $this->as($inviter->user)->postJson("/api/v1/trainer/invoices/{$invoice->id}/points")->assertOk()->assertJsonPath('amount_minor', 150000);
         $this->assertSame(0, Points::balance($inviter->id));
+        $this->as($inviter->user)->getJson('/api/v1/trainer/rewards')->assertOk()
+            ->assertJsonPath('balance', 0)->assertJsonPath('collected', 500)->assertJsonPath('redeemed', 500);
 
         // Choosing again voids that invoice and gives the points back.
         $subscribe($inviter);
         $this->assertSame(500, Points::balance($inviter->id));
+    }
+
+    public function test_independent_clients_can_invite_but_do_not_have_trainer_funded_points(): void
+    {
+        $user = $this->user('client');
+        ClientProfile::create(['user_id' => $user->id]);
+
+        $this->as($user->fresh())->getJson('/api/v1/client/referral')->assertOk()
+            ->assertJsonPath('trainer_name', null)->assertJsonPath('points.rewards_on', false)
+            ->assertJsonPath('points.balance', 0)->assertJsonPath('points.collected', 0)->assertJsonPath('points.redeemed', 0)
+            ->assertJsonPath('points.history', []);
     }
 
     public function test_only_the_super_admin_sets_how_many_points_each_action_gets(): void
