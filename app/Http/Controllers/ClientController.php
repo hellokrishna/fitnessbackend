@@ -249,7 +249,8 @@ class ClientController extends Controller
         $next = $current ? null : (clone $workouts)->with('assignment')->where('status', 'scheduled')
             ->where('scheduled_date', '>=', $tomorrow)->orderBy('scheduled_date')->orderBy('sequence_index')->first();
         $relIds = Relationship::where('client_id', $client->id)->select('id');
-        $recorded = Measurement::where('client_id', $client->id)->distinct()->pluck('metric')->all();
+        $recorded = Measurement::where('client_id', $client->id)->distinct()->pluck('metric')
+            ->map(fn ($metric) => Measurement::canonicalMetric($metric))->all();
         $hasGoal = Goal::where('client_id', $client->id)->exists();
 
         return [
@@ -536,8 +537,10 @@ class ClientController extends Controller
         $from = now($client->timezone)->subDays(29)->startOfDay()->utc();
         $recent = Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial'])->where('completed_at', '>=', $from)->where('completed_at', '<=', now());
         $sessionStats = (clone $recent)->selectRaw("count(*) as sessions, count(session_seconds) as timed_sessions, coalesce(sum(session_seconds),0) as seconds, coalesce(sum(rest_seconds_total),0) as rest_seconds, coalesce(sum(case when energy_source = 'reported' then energy_kcal else 0 end),0) as reported_kcal, coalesce(sum(case when energy_source like 'estimated_%' then energy_kcal else 0 end),0) as estimated_kcal")->first();
+        // MariaDB treats LOAD as a reserved word, so the weight column must be quoted in raw SQL.
+        $load = DB::connection()->getQueryGrammar()->wrap('load');
         $setStats = SetLog::whereIn('workout_id', (clone $recent)->select('id'))->where('status', 'completed')
-            ->selectRaw("count(*) as sets, coalesce(sum(reps),0) as reps, coalesce(sum(case when load_unit = 'lb' then load * reps * 0.45359237 when load_unit = 'kg' then load * reps else 0 end),0) as volume_kg")->first();
+            ->selectRaw("count(*) as sets, coalesce(sum(reps),0) as reps, coalesce(sum(case when load_unit = 'lb' then {$load} * reps * 0.45359237 when load_unit = 'kg' then {$load} * reps else 0 end),0) as volume_kg")->first();
 
         return [
             'session_stats' => ['sessions' => (int) $sessionStats->sessions, 'timed_sessions' => (int) $sessionStats->timed_sessions,
@@ -546,7 +549,8 @@ class ClientController extends Controller
                 'sets' => (int) $setStats->sets, 'reps' => (int) $setStats->reps, 'volume_kg' => round((float) $setStats->volume_kg, 1)],
             'missing' => $this->missingDetails($client, hasGoal: $goals->isNotEmpty()),
             'goals' => $goals,
-            'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->orderByDesc('id')->limit(200)->get(),
+            'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->orderByDesc('id')->limit(200)->get()
+                ->each(fn ($m) => $m->metric = Measurement::canonicalMetric($m->metric)),
             'workouts_completed' => (int) $counts->get('completed', 0),
             'workouts_eligible' => (int) $counts->sum(),
         ];
@@ -556,6 +560,7 @@ class ClientController extends Controller
     private function missingDetails($client, ?array $recorded = null, ?bool $hasGoal = null): array
     {
         $recorded ??= Measurement::where('client_id', $client->id)->distinct()->pluck('metric')->all();
+        $recorded = array_map(fn ($metric) => Measurement::canonicalMetric($metric), $recorded);
         $hasGoal ??= Goal::where('client_id', $client->id)->exists();
 
         return array_values(array_filter([
@@ -571,10 +576,12 @@ class ClientController extends Controller
     {
         $client = Access::client($request->user());
 
-        $measurement = Measurement::create($request->validate([
+        $data = $request->validate([
             'metric' => 'required|string|max:40', 'value' => 'required|numeric|between:0,100000', 'unit' => 'required|string|max:10',
             'measured_on' => 'required|date|before_or_equal:tomorrow',
-        ]) + ['client_id' => $client->id]);
+        ]);
+        $data['metric'] = Measurement::canonicalMetric($data['metric']);
+        $measurement = Measurement::create($data + ['client_id' => $client->id]);
         $this->tellTrainer($client, 'share_progress', 'measurement', 'updated their measurements', 'Progress');
 
         return $measurement;

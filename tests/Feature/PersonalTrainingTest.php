@@ -54,7 +54,7 @@ class PersonalTrainingTest extends TestCase
         $this->putJson("/api/v1/client/workouts/$id/sets/0/0", ['status' => 'completed', 'reps' => 10, 'load' => 8, 'load_unit' => 'kg', 'client_request_id' => 'personal-1'])->assertCreated();
         $this->postJson("/api/v1/client/personal/workouts/$id", ['action' => 'cancel'])->assertStatus(409);
         $this->postJson("/api/v1/client/workouts/$id/finish", ['action' => 'complete'])->assertOk()->assertJsonPath('status', 'completed')->assertJsonPath('points_earned', 0);
-        $this->getJson('/api/v1/client/progress')->assertOk()->assertJsonPath('workouts_completed', 1);
+        $this->getJson('/api/v1/client/progress')->assertOk()->assertJsonPath('workouts_completed', 1)->assertJsonPath('session_stats.volume_kg', 80);
         $this->getJson('/api/v1/client/personal/analytics')->assertOk()->assertJsonPath('0.personal_best.value', 8);
         $this->getJson("/api/v1/workouts/$id/posts")->assertNotFound();
     }

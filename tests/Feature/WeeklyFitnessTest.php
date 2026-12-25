@@ -85,7 +85,8 @@ class WeeklyFitnessTest extends TestCase
         $set(1)->assertCreated();
         $this->postJson("/api/v1/client/workouts/$id/finish", ['action' => 'complete', 'energy_mode' => 'resistance'])->assertOk()
             ->assertJsonPath('session_seconds', 120)->assertJsonPath('rest_seconds_total', 20)->assertJsonPath('energy_kcal', 10)->assertJsonPath('status', 'completed');
-        $this->getJson('/api/v1/client/progress')->assertOk()->assertJsonPath('session_stats.sets', 2)->assertJsonPath('session_stats.seconds', 120);
+        $this->getJson('/api/v1/client/progress')->assertOk()->assertJsonPath('session_stats.sets', 2)->assertJsonPath('session_stats.seconds', 120)
+            ->assertJsonPath('session_stats.volume_kg', 160);
         $this->actingAs($this->client())->postJson("/api/v1/client/personal/workouts/$id/timer", ['action' => 'pause'])->assertNotFound();
     }
 

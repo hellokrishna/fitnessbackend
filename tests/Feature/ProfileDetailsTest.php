@@ -27,10 +27,16 @@ class ProfileDetailsTest extends TestCase
             ->assertJsonPath('client.date_of_birth', '1995-04-12')->assertJsonPath('client.gender', 'female');
 
         $this->actingAs($user->fresh())->postJson('/api/v1/client/measurements', ['metric' => 'Waist', 'value' => 80, 'unit' => 'cm', 'measured_on' => now()->toDateString()])->assertCreated();
+        $this->actingAs($user->fresh())->postJson('/api/v1/client/measurements', ['metric' => 'weight', 'value' => 73.2, 'unit' => 'kg', 'measured_on' => now()->toDateString()])
+            ->assertCreated()->assertJsonPath('metric', 'Body weight');
         $missing = $this->actingAs($user->fresh())->getJson('/api/v1/client/today')->assertOk()->json('missing');
         $this->assertContains('height', $missing);
         $this->assertNotContains('waist', $missing);
+        $this->assertNotContains('body weight', $missing);
         $this->assertNotContains('date of birth', $missing);
+        $this->actingAs($user->fresh())->getJson('/api/v1/client/progress')->assertOk()
+            ->assertJsonPath('measurements.0.metric', 'Body weight');
+        $this->assertEquals(73.2, $this->actingAs($user->fresh())->getJson('/api/v1/client/progress')->json('measurements.0.value'));
 
         // A trainee with no trainer can keep private photos.
         \Illuminate\Support\Facades\Storage::fake('local');

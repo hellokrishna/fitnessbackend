@@ -79,7 +79,7 @@ class WorkoutTiming
             $workout->fill(['energy_kcal' => $reported, 'energy_source' => 'reported']);
         } elseif (isset(self::MET[$mode ?? '']) && $seconds > 0 && $seconds <= 4 * 3600) {
             // The most recent valid body weight at session completion. Do not infer a weight.
-            $weight = Measurement::where('client_id', $workout->client_id)->where('metric', 'Body weight')
+            $weight = Measurement::where('client_id', $workout->client_id)->whereIn('metric', ['Body weight', 'weight', 'Weight'])
                 ->whereIn('unit', ['kg', 'lb'])->where('value', '>', 0)
                 ->whereDate('measured_on', '<=', now($workout->client->timezone)->toDateString())
                 ->orderByDesc('measured_on')->orderByDesc('id')->first();
