@@ -11,6 +11,10 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::get('qr', [SmartAiController::class, 'qr']);
         Route::post('subscribe', [SmartAiController::class, 'subscribe']);
         Route::post('ask', [SmartAiController::class, 'ask'])->middleware('throttle:10,1,smart-ai');
+        Route::post('schedule', [SmartAiController::class, 'schedule'])->middleware('throttle:10,1,smart-ai');
+        Route::post('schedule/{id}/approve', [SmartAiController::class, 'approveSchedule']);
+        Route::post('meal-plan', [SmartAiController::class, 'mealPlan'])->middleware('throttle:10,1,smart-ai');
+        Route::post('meal-plan/{id}/approve', [SmartAiController::class, 'approveMealPlan']);
         Route::post('food', [SmartAiController::class, 'food'])->middleware('throttle:10,1,smart-ai-food');
         Route::post('food/{id}/approve', [SmartAiController::class, 'saveFood']);
         Route::post('food/{id}/reject', [SmartAiController::class, 'remove']);

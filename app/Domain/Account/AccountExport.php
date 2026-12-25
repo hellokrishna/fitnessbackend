@@ -135,6 +135,10 @@ class AccountExport
             'ai_consents' => $this->rows('ai_consents', $own),
             'smart_ai_payments' => $this->rows('smart_ai_subscriptions', $own),
             'smart_ai_notes' => $this->rows('smart_ai_notes', $own),
+            'personal_meal_plans' => $this->rows('personal_meal_plans', $own),
+            'personal_routines' => $this->rows('personal_routines', $own),
+            'fitness_plan_purchases' => $this->rows('fitness_plan_purchases', $own),
+            'fitness_plan_runs' => $this->rows('fitness_plan_runs', $own),
             'health_records' => [],
         ];
         // Health records are encrypted at rest, so they are read through their model.

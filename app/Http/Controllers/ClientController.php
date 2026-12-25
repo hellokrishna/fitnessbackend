@@ -7,9 +7,11 @@ use App\Domain\Activity;
 use App\Domain\Coaching;
 use App\Domain\Discounts;
 use App\Domain\Entitlements\FeatureEvaluator;
+use App\Domain\FitnessWorkspace;
 use App\Domain\Lifecycle;
 use App\Domain\Points;
 use App\Domain\Refunds;
+use App\Domain\WorkoutTiming;
 use App\Models\Appointment;
 use App\Models\Assignment;
 use App\Models\Checkin;
@@ -24,6 +26,7 @@ use App\Models\Measurement;
 use App\Models\Package;
 use App\Models\PaymentMethod;
 use App\Models\PaymentProof;
+use App\Models\PersonalMealPlan;
 use App\Models\Relationship;
 use App\Models\SetLog;
 use App\Models\TrainerNote;
@@ -236,21 +239,13 @@ class ClientController extends Controller
         $local = now($client->timezone);
         $today = $local->toDateString();
         $tomorrow = $local->copy()->addDay()->toDateString();
-        $workouts = Workout::where('client_id', $client->id)->where('status', '!=', 'cancelled')
-            ->whereHas('assignment', fn ($q) => $q->where('status', 'active'))
-            ->whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'));
-        // Match Coaching::isAvailable, but select the first eligible workout in SQL instead of loading the program history.
-        $current = (clone $workouts)->with('assignment')->whereNotIn('status', Coaching::DONE)
-            ->where(function ($q) use ($tomorrow) {
-                $q->whereNotNull('released_at')->orWhere('status', 'in_progress')
-                    ->orWhere(fn ($calendar) => $calendar->where('scheduled_date', '<', $tomorrow)
-                        ->whereHas('assignment', fn ($a) => $a->where('progression', 'calendar')))
-                    ->orWhere(fn ($sequence) => $sequence->whereHas('assignment', fn ($a) => $a->where('progression', '!=', 'calendar'))
-                        ->whereNotExists(fn ($earlier) => $earlier->selectRaw('1')->from('workouts as earlier')
-                            ->whereColumn('earlier.assignment_id', 'workouts.assignment_id')
-                            ->whereColumn('earlier.sequence_index', '<', 'workouts.sequence_index')
-                            ->whereNotIn('earlier.status', Coaching::DONE)));
-            })->orderBy('scheduled_date')->orderBy('sequence_index')->first();
+        $workouts = FitnessWorkspace::activeWorkouts($client);
+        // Today's sessions and an already-running workout take priority over a backlog or a released future session.
+        // Preserve sequential availability even where the next eligible appointment is dated in the future.
+        $available = FitnessWorkspace::eligible(clone $workouts, $tomorrow)->with('assignment')
+            ->orderByRaw("case when status = 'in_progress' then 0 when scheduled_date = ? then 1 else 2 end", [$today])
+            ->orderBy('scheduled_date')->orderBy('sequence_index')->orderBy('id')->limit(12)->get();
+        $current = $available->first();
         $next = $current ? null : (clone $workouts)->with('assignment')->where('status', 'scheduled')
             ->where('scheduled_date', '>=', $tomorrow)->orderBy('scheduled_date')->orderBy('sequence_index')->first();
         $relIds = Relationship::where('client_id', $client->id)->select('id');
@@ -260,12 +255,16 @@ class ClientController extends Controller
         return [
             'date' => $today,
             'workout' => $current,
+            'available_workouts' => $available,
+            'fitness_workspace' => FitnessWorkspace::summary($client),
+            'completed_today' => Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial'])->where('completed_at', '>=', $local->copy()->startOfDay()->utc())->where('completed_at', '<', $local->copy()->addDay()->startOfDay()->utc())->count(),
             'next' => $next,
             'has_program' => $current !== null || $next !== null || $workouts->exists(),
             'appointment' => Appointment::whereIn('relationship_id', $relIds)->whereIn('status', ['requested', 'confirmed'])
                 ->where('ends_at', '>=', now())->orderBy('starts_at')->first(),
             'meal_plan' => Assignment::whereIn('relationship_id', Relationship::where('client_id', $client->id)->where('status', 'active')->select('id'))
                 ->where('status', 'active')->latest()->get()->flatMap(fn ($a) => collect($a->meals)->where('date', $today)->flatMap(fn ($m) => $m['items']))->values(),
+            'personal_meal_plan' => PersonalMealPlan::where('client_id', $client->id)->whereDate('planned_on', $today)->get(),
             'meals_today' => Meal::where('client_id', $client->id)->where('eaten_on', '>=', $today)->where('eaten_on', '<', $tomorrow)->oldest()->get(),
             'needs_setup' => $recorded === [] && ! $hasGoal,
             'missing' => $this->missingDetails($client, $recorded, $hasGoal),
@@ -276,14 +275,36 @@ class ClientController extends Controller
     public function workouts(Request $request)
     {
         $client = Access::client($request->user());
-
-        // Newest first, so without a page number the one holding today is shown rather than the far future.
-        $mine = fn () => Workout::where('client_id', $client->id);
-        $page = $request->integer('page') ?: intdiv($mine()->where('scheduled_date', '>=', now($client->timezone)->addDay()->toDateString())->count(), 40) + 1;
-
-        return $mine()->orderByDesc('scheduled_date')->paginate(40, ['*'], 'page', $page);
+        $filters = $request->validate(['period' => 'nullable|in:available,today,upcoming,history,all', 'origin' => 'nullable|in:personal,ready,ai,trainer', 'page' => 'nullable|integer|min:1']);
+        $today = now($client->timezone)->toDateString();
+        $period = $filters['period'] ?? 'all';
+        $mine = Workout::where('client_id', $client->id);
+        // Historical records remain visible, even after a trainer connection ends.
+        if (in_array($period, ['available', 'today', 'upcoming'], true)) {
+            $mine = FitnessWorkspace::activeWorkouts($client);
+        }
+        match ($period) {
+            'available' => FitnessWorkspace::eligible($mine, now($client->timezone)->addDay()->toDateString()),
+            'today' => $mine->whereDate('scheduled_date', $today),
+            'upcoming' => $mine->where('scheduled_date', '>', $today)->whereNotIn('status', Coaching::DONE),
+            'history' => $mine->where(fn ($q) => $q->where('scheduled_date', '<', $today)->orWhereIn('status', Coaching::DONE)),
+            default => null,
+        };
+        match ($filters['origin'] ?? null) {
+            'trainer' => $mine->whereNotNull('relationship_id'),
+            'ready' => $mine->whereNotNull('fitness_plan_run_id'),
+            'ai' => $mine->where('source', 'ai'),
+            'personal' => $mine->whereNull('relationship_id')->whereNull('assignment_id')->whereNull('fitness_plan_run_id')->where('source', '!=', 'ai'),
+            default => null,
+        };
+        // Preserve the old unfiltered initial page for existing clients of this endpoint.
+        $page = $filters['page'] ?? ($request->hasAny(['period', 'origin']) ? 1 : intdiv((clone $mine)->where('scheduled_date', '>', $today)->count(), 40) + 1);
+        if ($period === 'available') {
+            $mine->orderByRaw("case when status = 'in_progress' then 0 when scheduled_date = ? then 1 else 2 end", [$today]);
+        }
+        return $mine->orderBy('scheduled_date', in_array($period, ['available', 'today', 'upcoming'], true) ? 'asc' : 'desc')
+            ->orderBy('sequence_index')->orderBy('id')->paginate(40, ['*'], 'page', $page);
     }
-
     private function ownWorkout(Request $request, string $id): Workout
     {
         return Workout::where('client_id', Access::client($request->user())->id)->findOrFail($id);
@@ -314,18 +335,19 @@ class ClientController extends Controller
             'guides_locked' => $locked,
             'available' => Coaching::isAvailable($workout, $request->user()->client->timezone),
             'previous' => (object) $previous,
+            'server_now' => now()->toIso8601String(),
         ];
     }
 
     public function logSet(Request $request, string $id, int $exercise, int $set)
     {
         $workout = $this->ownWorkout($request, $id);
-        $rel = Access::relationship($request->user(), $workout->relationship_id, true);
+        $rel = $workout->relationship_id ? Access::relationship($request->user(), $workout->relationship_id, true) : null;
 
         $started = $workout->started_at;
         $saved = $this->recordSet($request, $workout, $rel, $exercise, $set);
         // A first set that was skipped already has its own alert.
-        if (! $started && $saved->status === 'completed') {
+        if ($rel && ! $started && $saved->status === 'completed') {
             Lifecycle::once("workout:{$workout->id}:started", $rel->trainer->user_id,
                 Str::limit("{$request->user()->name} started a workout: {$workout->title}", 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}", email: false);
@@ -335,11 +357,11 @@ class ClientController extends Controller
     }
 
     /** Shared by the trainee and their trainer; the caller has already checked access to the workout. */
-    public function recordSet(Request $request, Workout $workout, Relationship $rel, int $exercise, int $set)
+    public function recordSet(Request $request, Workout $workout, ?Relationship $rel, int $exercise, int $set)
     {
         $spec = $workout->exercises[$exercise] ?? null;
         abort_unless($spec && $set >= 0 && $set < $spec['sets'], 404);
-        abort_unless(Coaching::isAvailable($workout, $rel->client->timezone), 409, 'This workout is not open for logging.');
+        abort_unless(Coaching::isAvailable($workout, $rel?->client->timezone ?? Access::client($request->user())->timezone), 409, 'This workout is not open for logging.');
 
         $need = fn (string $type) => $spec['tracking_type'] === $type ? 'required_if:status,completed' : 'nullable';
         $data = $request->validate([
@@ -355,15 +377,30 @@ class ClientController extends Controller
         // The device's clock is kept for sets logged offline, but never a time in the future.
         $data['performed_at'] = min(now(), isset($data['performed_at']) ? Carbon::parse($data['performed_at'])->setTimezone(config('app.timezone')) : now());
 
-        $saved = DB::transaction(function () use ($workout, $exercise, $set, $data, $expected) {
+        $saved = DB::transaction(function () use ($workout, $exercise, $set, $data, $expected, $request, $rel) {
+            $locked = Workout::lockForUpdate()->findOrFail($workout->id);
+            abort_unless(Coaching::isAvailable($locked, $rel?->client->timezone ?? Access::client($request->user())->timezone) && $locked->exercises === $workout->exercises, 409, 'Workout changed. Reload before logging.');
+            $workout = $locked;
             $key = ['workout_id' => $workout->id, 'exercise_index' => $exercise, 'set_index' => $set];
             $log = SetLog::where($key)->lockForUpdate()->first();
             if ($log && $log->client_request_id === $data['client_request_id']) {
                 return $log; // retried request
             }
             abort_if($log && $expected !== $log->version, 409, 'This set was changed elsewhere. Reload before saving.');
+            abort_if($workout->paused_at, 409, 'Resume the workout before logging a set.');
             $workout->update(['status' => 'in_progress', 'started_at' => $workout->started_at ?? $data['performed_at']]);
             if (! $log) {
+                if ($data['status'] === 'completed') {
+                    $target = (int) ($workout->exercises[$exercise]['rest_seconds'] ?? 0);
+                    // Never award rest after the final planned set.
+                    $planned = array_sum(array_column($workout->exercises, 'sets'));
+                    if ($workout->logs()->count() + 1 >= $planned) {
+                        $target = 0;
+                    }
+                    WorkoutTiming::afterSet($workout, $target, $data['performed_at']);
+                    $workout->save();
+                }
+
                 return SetLog::create($key + $data);
             }
             unset($data['performed_at']); // a correction keeps the original time
@@ -373,7 +410,7 @@ class ClientController extends Controller
         });
 
         // The trainer hears about the first skipped set straight away, once per workout.
-        if ($data['status'] === 'skipped' && $request->user()->role === 'client') {
+        if ($rel && $data['status'] === 'skipped' && $request->user()->role === 'client') {
             Lifecycle::once("workout:{$workout->id}:set-skipped", $rel->trainer->user_id,
                 Str::limit("{$request->user()->name} skipped a set in: {$workout->title}", 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
@@ -385,38 +422,44 @@ class ClientController extends Controller
     public function finishWorkout(Request $request, string $id)
     {
         $workout = $this->ownWorkout($request, $id);
-        $rel = Access::relationship($request->user(), $workout->relationship_id, true);
+        $rel = $workout->relationship_id ? Access::relationship($request->user(), $workout->relationship_id, true) : null;
 
         return $this->closeWorkout($request, $workout, $rel);
     }
 
-    public function closeWorkout(Request $request, Workout $workout, Relationship $rel)
+    public function closeWorkout(Request $request, Workout $workout, ?Relationship $rel)
     {
-        $data = $request->validate(['action' => 'required|in:complete,skip', 'note' => 'required_if:action,skip|nullable|string|max:1000']);
-        if (in_array($workout->status, ['completed', 'partial', 'skipped'])) {
-            return $workout;
-        }
-        abort_unless(Coaching::isAvailable($workout, $rel->client->timezone), 409, 'This workout is not open.');
-        $byTrainer = $request->user()->role === 'trainer';
+        $data = $request->validate(['action' => 'required|in:complete,skip', 'note' => 'required_if:action,skip|nullable|string|max:1000', 'energy_mode' => 'nullable|in:bodyweight,resistance,mixed_gym,reported', 'reported_kcal' => 'required_if:energy_mode,reported|nullable|integer|between:0,3000']);
 
-        $planned = array_sum(array_column($workout->exercises, 'sets'));
-        $done = $workout->logs()->where('status', 'completed')->count();
-        abort_if($data['action'] === 'complete' && $done === 0, 422, 'Log at least one set before finishing.');
-        $status = $data['action'] === 'skip' ? 'skipped' : ($done >= $planned ? 'completed' : 'partial');
-        // The note belongs to the trainee, so a trainer finishing the workout leaves it alone.
-        $workout->update(['status' => $status, 'completed_at' => $status === 'skipped' ? null : now()]
-            + ($byTrainer ? [] : ['client_note' => $data['note'] ?? null]));
-        $did = ['skipped' => 'skipped a workout', 'partial' => 'skipped part of a workout', 'completed' => 'completed a workout'][$status];
-        if ($byTrainer) {
-            Access::audit($request->user(), 'workout.finished_by_trainer', $workout);
-            Access::notify($rel->client->user_id, Str::limit("Your trainer logged your workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
-        } else {
-            Access::notify($rel->trainer->user_id, Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
-                "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
-        }
-        $earned = $status === 'completed' ? Points::workoutDone($rel, $workout->id) : 0;
+        return DB::transaction(function () use ($request, $workout, $rel, $data) {
+            $workout = Workout::lockForUpdate()->findOrFail($workout->id);
+            if (in_array($workout->status, ['completed', 'partial', 'skipped'])) {
+                return $workout;
+            }
+            abort_unless(Coaching::isAvailable($workout, $rel?->client->timezone ?? Access::client($request->user())->timezone), 409, 'This workout is not open.');
+            $byTrainer = $request->user()->role === 'trainer';
 
-        return $workout->toArray() + ['points_earned' => $earned];
+            $planned = array_sum(array_column($workout->exercises, 'sets'));
+            $done = $workout->logs()->where('status', 'completed')->count();
+            abort_if($data['action'] === 'complete' && $done === 0, 422, 'Log at least one set before finishing.');
+            $status = $data['action'] === 'skip' ? 'skipped' : ($done >= $planned ? 'completed' : 'partial');
+            // Freeze session timing; energy is optional and never a calorie target.
+            WorkoutTiming::finish($workout, $status === 'skipped' ? null : ($data['energy_mode'] ?? null), isset($data['reported_kcal']) ? (int) $data['reported_kcal'] : null);
+            // The note belongs to the trainee, so a trainer finishing the workout leaves it alone.
+            $workout->update(['status' => $status, 'completed_at' => $status === 'skipped' ? null : now()]
+                + ($byTrainer ? [] : ['client_note' => $data['note'] ?? null]));
+            $did = ['skipped' => 'skipped a workout', 'partial' => 'skipped part of a workout', 'completed' => 'completed a workout'][$status];
+            if ($byTrainer) {
+                Access::audit($request->user(), 'workout.finished_by_trainer', $workout);
+                Access::notify($rel->client->user_id, Str::limit("Your trainer logged your workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
+            } elseif ($rel) {
+                Access::notify($rel->trainer->user_id, Str::limit("{$request->user()->name} $did: {$workout->title}", 250),
+                    "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
+            }
+            $earned = $rel && $status === 'completed' ? Points::workoutDone($rel, $workout->id) : 0;
+
+            return $workout->toArray() + ['points_earned' => $earned];
+        });
     }
 
     // ---- food, goals, measurements, check-ins ----
@@ -441,7 +484,9 @@ class ClientController extends Controller
 
     public function meals(Request $request)
     {
-        return Meal::where('client_id', Access::client($request->user())->id)->orderByDesc('eaten_on')->latest()->limit(60)->get();
+        $data = $request->validate(['date' => 'nullable|date_format:Y-m-d']);
+        $query = Meal::where('client_id', Access::client($request->user())->id)->orderByDesc('eaten_on')->latest();
+        return isset($data['date']) ? $query->whereDate('eaten_on', $data['date'])->get() : $query->limit(60)->get();
     }
 
     public function addMeal(Request $request)
@@ -488,7 +533,17 @@ class ClientController extends Controller
         $counts = Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial', 'skipped', 'missed'])
             ->selectRaw('status, count(*) as total')->groupBy('status')->pluck('total', 'status');
 
+        $from = now($client->timezone)->subDays(29)->startOfDay()->utc();
+        $recent = Workout::where('client_id', $client->id)->whereIn('status', ['completed', 'partial'])->where('completed_at', '>=', $from)->where('completed_at', '<=', now());
+        $sessionStats = (clone $recent)->selectRaw("count(*) as sessions, count(session_seconds) as timed_sessions, coalesce(sum(session_seconds),0) as seconds, coalesce(sum(rest_seconds_total),0) as rest_seconds, coalesce(sum(case when energy_source = 'reported' then energy_kcal else 0 end),0) as reported_kcal, coalesce(sum(case when energy_source like 'estimated_%' then energy_kcal else 0 end),0) as estimated_kcal")->first();
+        $setStats = SetLog::whereIn('workout_id', (clone $recent)->select('id'))->where('status', 'completed')
+            ->selectRaw("count(*) as sets, coalesce(sum(reps),0) as reps, coalesce(sum(case when load_unit = 'lb' then load * reps * 0.45359237 when load_unit = 'kg' then load * reps else 0 end),0) as volume_kg")->first();
+
         return [
+            'session_stats' => ['sessions' => (int) $sessionStats->sessions, 'timed_sessions' => (int) $sessionStats->timed_sessions,
+                'seconds' => (int) $sessionStats->seconds, 'rest_seconds' => (int) $sessionStats->rest_seconds,
+                'reported_kcal' => (int) $sessionStats->reported_kcal, 'estimated_kcal' => (int) $sessionStats->estimated_kcal,
+                'sets' => (int) $setStats->sets, 'reps' => (int) $setStats->reps, 'volume_kg' => round((float) $setStats->volume_kg, 1)],
             'missing' => $this->missingDetails($client, hasGoal: $goals->isNotEmpty()),
             'goals' => $goals,
             'measurements' => Measurement::where('client_id', $client->id)->orderByDesc('measured_on')->orderByDesc('id')->limit(200)->get(),

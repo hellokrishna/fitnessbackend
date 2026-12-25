@@ -31,11 +31,16 @@ class AiAdminController extends Controller
         $smartFood = SmartAiNote::where('type', 'food')->where('created_at', '>=', $from)->where('created_at', '<', $from->copy()->addMonth())
             ->selectRaw('count(*) as requests, coalesce(sum(cache_hit),0) as cache_hits, coalesce(sum(tokens_in),0) as tokens_in, coalesce(sum(tokens_out),0) as tokens_out, round(avg(latency_ms)) as avg_latency_ms')->first();
 
+        $smartTypes = SmartAiNote::where('created_at', '>=', $from)->where('created_at', '<', $from->copy()->addMonth())
+            ->selectRaw('type, count(*) as requests, coalesce(sum(cache_hit),0) as cache_hits, coalesce(sum(tokens_in),0) as tokens_in, coalesce(sum(tokens_out),0) as tokens_out, round(avg(latency_ms)) as avg_latency_ms')
+            ->groupBy('type')->orderBy('type')->get();
+
         return [
             'month' => $month,
             'provider' => ['configured' => $provider->configured(), 'host' => $provider->name(), 'model' => $provider->textModel(), 'vision_model' => $provider->visionModel()],
             'totals' => (clone $base)->selectRaw($sums)->first(),
             'smart_ai_food' => $smartFood,
+            'smart_ai_by_type' => $smartTypes,
             'by_feature' => (clone $base)->selectRaw("feature, $sums")->groupBy('feature')->orderBy('feature')->get(),
             'trainers' => $trainers->map(fn ($t) => ['id' => $t->id, 'name' => $t->display_name, 'used' => (int) ($used[$t->id] ?? 0),
                 'quota' => Quota::limit($t), 'override' => AiQuota::where('scope', 'trainer')->where('scope_id', $t->id)->value('monthly_limit'),

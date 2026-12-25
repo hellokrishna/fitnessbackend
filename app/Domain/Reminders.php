@@ -26,18 +26,29 @@ class Reminders
         $workouts = Workout::whereIn('status', ['scheduled', 'in_progress', 'missed'])->whereNull('released_at')
             ->whereDate('scheduled_date', '>=', now()->subDays(3)->toDateString())
             ->whereDate('scheduled_date', '<=', now()->addDay()->toDateString())
-            ->whereHas('assignment', fn ($q) => $q->where('progression', 'calendar')->where('status', 'active'));
+            ->where(fn ($q) => $q->whereNull('assignment_id')->orWhereHas('assignment', fn ($a) => $a->where('progression', 'calendar')->where('status', 'active')))->with('client');
 
         foreach ($workouts->lazyById() as $workout) {
-            $rel = Relationship::find($workout->relationship_id);
             $day = $workout->scheduled_date->toDateString();
+            if (! $workout->relationship_id) {
+                $client = $workout->client;
+                if ($client && ($client->workout_reminders_enabled ?? true) && ! $workout->reminder_disabled && $day < now($client->timezone)->toDateString() && $client->user()->where('status', 'active')->exists()) {
+                    $sent += Lifecycle::once("workout:{$workout->id}:missed:$day:client", $client->user_id,
+                        Str::limit("Missed workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
+                }
+
+                continue;
+            }
+            $rel = Relationship::find($workout->relationship_id);
             if (! $rel || $rel->status !== 'active' || $day >= now()->setTimezone($rel->client->timezone)->toDateString()) {
                 continue;
             }
             $started = $workout->status === 'in_progress';
             $key = "workout:{$workout->id}:missed:$day";
-            $sent += Lifecycle::once("$key:client", $rel->client->user_id,
-                Str::limit("Missed workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
+            if (($rel->client->workout_reminders_enabled ?? true) && ! $workout->reminder_disabled) {
+                $sent += Lifecycle::once("$key:client", $rel->client->user_id,
+                    Str::limit("Missed workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
+            }
             $sent += Lifecycle::once("$key:trainer", $rel->trainer->user_id,
                 Str::limit($rel->client->user->name.($started ? ' did not finish a workout: ' : ' missed a workout: ').$workout->title, 250),
                 "/trainer/clients/{$rel->id}/log?workout={$workout->id}");
@@ -54,19 +65,28 @@ class Reminders
         $workouts = Workout::where('status', 'scheduled')
             ->whereDate('scheduled_date', '>=', now()->subDay()->toDateString())
             ->whereDate('scheduled_date', '<=', now()->addDay()->toDateString())
-            ->whereHas('assignment', fn ($q) => $q->where('progression', 'calendar')->where('status', 'active'));
+            ->where(fn ($q) => $q->whereNull('assignment_id')->orWhereHas('assignment', fn ($a) => $a->where('progression', 'calendar')->where('status', 'active')))->with('client');
 
         foreach ($workouts->lazyById() as $workout) {
-            $rel = Relationship::find($workout->relationship_id);
-            if (! $rel || $rel->status !== 'active') {
+            $rel = $workout->relationship_id ? Relationship::find($workout->relationship_id) : null;
+            if ($workout->relationship_id && (! $rel || $rel->status !== 'active')) {
                 continue;
             }
-            $local = now()->setTimezone($rel->client->timezone);
+            $client = $rel?->client ?? $workout->client;
+            if (! $client || ! $client->user()->where('status', 'active')->exists()) {
+                continue;
+            }
+            if (! ($client->workout_reminders_enabled ?? true) || $workout->reminder_disabled) {
+                continue;
+            }
+            $local = now()->setTimezone($client->timezone);
+            $custom = $workout->reminder_time ?? $client->workout_reminder_time;
+            $time = $custom ?? sprintf('%02d:00', config('nexis.workout_reminder_hour'));
             if ($workout->scheduled_date->toDateString() !== $local->toDateString()
-                || $local->hour < config('nexis.workout_reminder_hour') || $local->hour >= 21) {
+                || $local->format('H:i') < $time || (! $custom && $local->hour >= 21)) {
                 continue;
             }
-            $sent += Lifecycle::once("workout:{$workout->id}:today:{$local->toDateString()}", $rel->client->user_id,
+            $sent += Lifecycle::once("workout:{$workout->id}:today:{$local->toDateString()}", $client->user_id,
                 Str::limit("Today's workout: {$workout->title}", 250), "/client/workouts/{$workout->id}");
         }
 

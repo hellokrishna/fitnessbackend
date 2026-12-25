@@ -117,6 +117,13 @@ class TrainingController extends Controller
         return $this->analytics($request, Workout::where('client_id', $client->id), $client->timezone);
     }
 
+    public function personalAnalytics(Request $request)
+    {
+        $client = Access::client($request->user());
+
+        return $this->analytics($request, Workout::where('client_id', $client->id)->whereNull('relationship_id'), $client->timezone);
+    }
+
     public function trainerAnalytics(Request $request, string $id)
     {
         $rel = CoachingScope::trainerClient($request->user(), $id, self::ANALYTICS);

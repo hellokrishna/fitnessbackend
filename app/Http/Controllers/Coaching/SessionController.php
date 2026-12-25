@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Coaching;
 use App\Domain\Access;
 use App\Domain\Coaching;
 use App\Domain\CoachingScope;
+use App\Domain\WorkoutTiming;
 use App\Http\Controllers\ChatController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\Controller;
@@ -12,10 +13,10 @@ use App\Models\Goal;
 use App\Models\Meal;
 use App\Models\MealPhoto;
 use App\Models\Measurement;
-use App\Models\Relationship;
 use App\Models\Workout;
 use App\Models\WorkoutPost;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 
 /** Workout session timing, the chat and videos on a workout, and the trainer's full client log. */
@@ -25,6 +26,7 @@ class SessionController extends Controller
     private function workout(Request $request, string $id): array
     {
         $workout = Workout::findOrFail($id);
+        abort_unless($workout->relationship_id, 404);
         $rel = Access::relationship($request->user(), $workout->relationship_id);
 
         return [$workout, $rel];
@@ -33,14 +35,41 @@ class SessionController extends Controller
     public function start(Request $request, string $id)
     {
         $client = Access::client($request->user());
-        $workout = Workout::where('client_id', $client->id)->findOrFail($id);
-        Access::relationship($request->user(), $workout->relationship_id, true);
-        if (! $workout->started_at) {
-            abort_if(in_array($workout->status, Coaching::DONE) || ! Coaching::isAvailable($workout, $client->timezone), 409, 'This workout is not open.');
-            $workout->update(['started_at' => now(), 'status' => 'in_progress']);
-        }
 
-        return $workout;
+        return DB::transaction(function () use ($request, $client, $id) {
+            $workout = Workout::where('client_id', $client->id)->lockForUpdate()->findOrFail($id);
+            if ($workout->relationship_id) {
+                Access::relationship($request->user(), $workout->relationship_id, true);
+            }
+            if (! $workout->started_at) {
+                abort_if(in_array($workout->status, Coaching::DONE) || ! Coaching::isAvailable($workout, $client->timezone), 409, 'This workout is not open.');
+                $workout->update(['started_at' => now(), 'status' => 'in_progress']);
+            }
+
+            return $workout;
+        });
+    }
+
+    public function timer(Request $request, string $id)
+    {
+        $client = Access::client($request->user());
+        $action = $request->validate(['action' => 'required|in:pause,resume,end_rest'])['action'];
+
+        return DB::transaction(function () use ($request, $client, $id, $action) {
+            $workout = Workout::where('client_id', $client->id)->lockForUpdate()->findOrFail($id);
+            if ($workout->relationship_id) {
+                Access::relationship($request->user(), $workout->relationship_id, true);
+            }
+            abort_unless($workout->status === 'in_progress' && $workout->started_at, 409, 'Start the workout first.');
+            match ($action) {
+                'pause' => WorkoutTiming::pause($workout),
+                'resume' => WorkoutTiming::resume($workout),
+                'end_rest' => WorkoutTiming::endRest($workout),
+            };
+            $workout->save();
+
+            return $workout;
+        });
     }
 
     /** A trainer records sets during a session they are coaching. */

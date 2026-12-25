@@ -181,8 +181,11 @@ class Coaching
         if (in_array($workout->status, self::DONE, true)) {
             return false;
         }
+        if ($workout->relationship_id === null && $workout->assignment_id === null) {
+            return $workout->status === 'in_progress' || $workout->scheduled_date->toDateString() <= Carbon::now($timezone)->toDateString();
+        }
         $assignment = $workout->assignment;
-        if ($assignment->status !== 'active') {
+        if (! $assignment || $assignment->status !== 'active') {
             return false;
         }
         if ($workout->released_at || $workout->status === 'in_progress') {
@@ -202,7 +205,7 @@ class Coaching
 
         // Alerts are sent separately, as soon as the day ends (Reminders::missedWorkouts).
         return Workout::where('status', 'scheduled')->whereNull('released_at')->where('scheduled_date', '<', $cutoff)
-            ->whereHas('assignment', fn ($q) => $q->where('progression', 'calendar')->where('status', 'active'))
+            ->where(fn ($q) => $q->whereNull('assignment_id')->orWhereHas('assignment', fn ($a) => $a->where('progression', 'calendar')->where('status', 'active')))
             ->update(['status' => 'missed']);
     }
 }
