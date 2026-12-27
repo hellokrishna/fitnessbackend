@@ -2,6 +2,10 @@
 
 return [
     'frontend_url' => env('FRONTEND_URL', 'http://localhost:3000'),
+    // Nexis Fitness shop. The API origin is the Laravel backend, not the Next.js site.
+    'market_url' => env('NEXIS_MARKET_URL', 'https://www.nexisfitness.com'),
+    'market_api' => env('NEXIS_MARKET_API', ''),
+    'bridge_secret' => env('NEXIS_BRIDGE_SECRET', ''),
     // Read by SuperAdminSeeder only.
     'superadmin' => [
         'email' => env('SUPERADMIN_EMAIL'),

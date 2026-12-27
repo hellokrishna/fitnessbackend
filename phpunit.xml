@@ -40,5 +40,7 @@
         <env name="AI_IMAGE_MAX_PX" value="768"/>
         <env name="AI_FOOD_MAX_OUTPUT_TOKENS" value="700"/>
         <env name="AI_REASONING_EFFORT" value="low"/>
+        <env name="NEXIS_MARKET_API" value=""/>
+        <env name="NEXIS_BRIDGE_SECRET" value=""/>
     </php>
 </phpunit>

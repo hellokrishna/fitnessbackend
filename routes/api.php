@@ -5,6 +5,7 @@ use App\Http\Controllers\AdminPaymentController;
 use App\Http\Controllers\AuthController;
 use App\Http\Controllers\ClientController;
 use App\Http\Controllers\GrowthController;
+use App\Http\Controllers\NexisBridgeController;
 use App\Http\Controllers\RewardController;
 use App\Http\Controllers\SharedController;
 use App\Http\Controllers\TrainerController;
@@ -19,6 +20,7 @@ Route::prefix('v1')->group(function () {
     Route::middleware('throttle:auth')->group(function () {
         Route::post('auth/register', [AuthController::class, 'register']);
         Route::post('auth/login', [AuthController::class, 'login']);
+        Route::post('auth/nexis', [NexisBridgeController::class, 'store']);
         Route::post('auth/mfa', [AuthController::class, 'mfa']);
         Route::get('auth/passkey/options', [AuthController::class, 'passkeyOptions']);
         Route::post('auth/passkey', [AuthController::class, 'passkeyLogin']);

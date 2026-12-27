@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Domain\Access;
 use App\Domain\Account\Legal;
+use App\Domain\Account\NexisMarket;
 use App\Domain\Account\Totp;
 use App\Domain\Commissions;
 use App\Domain\Entitlements\FeatureEvaluator;
@@ -89,13 +90,22 @@ class AuthController extends Controller
 
     public function login(Request $request)
     {
-        $data = $request->validate(['email' => 'required|email', 'password' => 'required|string']);
+        $data = $request->validate([
+            'email' => 'required|email',
+            'password' => 'required|string',
+            'role' => 'nullable|in:trainer,client',
+        ]);
         $user = User::where('email', Str::lower($data['email']))->first();
-        if (! $user || ! Hash::check($data['password'], $user->password) || in_array($user->status, ['suspended', 'closed'])) {
-            throw ValidationException::withMessages(['email' => 'These credentials do not match an active account.']);
+        if ($user && Hash::check($data['password'], $user->password) && ! in_array($user->status, ['suspended', 'closed'])) {
+            return response()->json($this->completeLogin($request, $user));
         }
 
-        return response()->json($this->completeLogin($request, $user));
+        $market = NexisMarket::credentials($data['email'], $data['password']);
+        if ($market) {
+            return response()->json(NexisMarket::enter($request, $market, $this, $data['password'], $data['role'] ?? 'client'));
+        }
+
+        throw ValidationException::withMessages(['email' => 'These credentials do not match an active account.']);
     }
 
     /**
