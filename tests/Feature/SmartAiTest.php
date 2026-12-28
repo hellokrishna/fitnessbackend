@@ -9,6 +9,8 @@ use App\Models\AiConsent;
 use App\Models\ClientProfile;
 use App\Models\Food;
 use App\Models\Meal;
+use App\Models\PlatformSetting;
+use App\Models\SmartAiNote;
 use App\Models\SmartAiSubscription;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -50,6 +52,8 @@ class SmartAiTest extends TestCase
             'title' => 'Starter plan', 'sections' => [['heading' => 'Day 1', 'items' => ['Squat 3 x 10']]], 'note' => 'Stop if it hurts.',
         ])]]]])]);
         [$client, $other, $admin] = [$this->person('client'), $this->person('client'), $this->person('super_admin')];
+        $client->forceFill(['created_at' => now()->subDays(31)])->save();
+        $other->forceFill(['created_at' => now()->subDays(31)])->save();
         $as = fn (User $u) => $this->actingAs($u->fresh());
         $pay = fn () => $this->post('/api/v1/client/smart-ai/subscribe', [
             'paid_on' => now()->toDateString(), 'accept' => '1', 'proof' => UploadedFile::fake()->image('paid.jpg'),
@@ -222,5 +226,81 @@ class SmartAiTest extends TestCase
         $first = $invoke();
         $this->assertEquals($first, $invoke());
         Http::assertSentCount(1);
+    }
+
+    public function test_new_trainee_gets_first_month_trial_with_photo_plan_and_progress_limits(): void
+    {
+        $this->freezeTime();
+        config(['providers.ai.key' => 'k', 'providers.ai.model' => 'm']);
+        Http::preventStrayRequests();
+        Http::fake(['*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode([
+            'title' => 'Progress', 'sections' => [['heading' => 'Activity', 'items' => ['Logged sessions']]], 'note' => 'Keep going.',
+        ])]]]])]);
+        $client = $this->person('client');
+        AiConsent::create(['client_id' => $client->client->id, 'purpose' => 'smart_ai', 'granted_at' => now()]);
+
+        $this->actingAs($client)->getJson('/api/v1/client/smart-ai')->assertOk()
+            ->assertJsonPath('access', 'trial')->assertJsonPath('can_use', true)->assertJsonPath('active_until', null)
+            ->assertJsonPath('quotas.photo.limit', 30)->assertJsonPath('quotas.plan.limit', 1)->assertJsonPath('quotas.progress.limit', 1)
+            ->assertJsonPath('quotas.coach.limit', 0);
+        $this->getJson('/api/v1/client/today')->assertOk()->assertJsonPath('fitness_workspace.access', 'trial')
+            ->assertJsonPath('fitness_workspace.quotas.photo.remaining', 30);
+        $this->postJson('/api/v1/client/smart-ai/ask', ['type' => 'coach', 'question' => 'How should I warm up?'])->assertForbidden();
+        Http::assertNothingSent();
+        $this->postJson('/api/v1/client/smart-ai/ask', ['type' => 'progress'])->assertCreated()->assertJsonPath('output.title', 'Progress');
+        $this->postJson('/api/v1/client/smart-ai/ask', ['type' => 'progress'])->assertStatus(429)
+            ->assertJsonPath('message', 'You have used this month\'s AI progress analysis.');
+        SmartAiNote::create(['client_id' => $client->client->id, 'type' => 'schedule', 'status' => 'ready']);
+        $this->postJson('/api/v1/client/smart-ai/ask', ['type' => 'workout'])->assertStatus(429)
+            ->assertJsonPath('message', 'You have used this month\'s AI plan allowance.');
+        Http::assertSentCount(1);
+        $this->getJson('/api/v1/client/smart-ai')->assertOk()->assertJsonPath('quotas.progress.remaining', 0)
+            ->assertJsonPath('quotas.plan.remaining', 0);
+    }
+
+    public function test_trial_photo_limit_blocks_the_thirty_first_scan_without_calling_the_provider(): void
+    {
+        config(['providers.ai.key' => 'k', 'providers.ai.model' => 'm']);
+        Http::preventStrayRequests();
+        Http::fake(['*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => '{}']]]])]);
+        $client = $this->person('client');
+        AiConsent::create(['client_id' => $client->client->id, 'purpose' => 'smart_ai', 'granted_at' => now()]);
+        foreach (range(1, 30) as $i) {
+            SmartAiNote::create(['client_id' => $client->client->id, 'type' => 'food', 'status' => 'ready']);
+        }
+
+        $this->actingAs($client)->post('/api/v1/client/smart-ai/food', [
+            'photo' => UploadedFile::fake()->image('meal.jpg', 50, 50),
+        ], ['Accept' => 'application/json'])->assertStatus(429)
+            ->assertJsonPath('message', 'You have used all photo calorie scans for this month.');
+        Http::assertNothingSent();
+        $this->assertSame(30, SmartAiNote::where('client_id', $client->client->id)->count());
+    }
+
+    public function test_ai_tools_close_after_the_free_month_until_a_paid_plan_is_approved(): void
+    {
+        $this->freezeTime();
+        config(['providers.ai.key' => 'k', 'providers.ai.model' => 'm']);
+        Http::preventStrayRequests();
+        Http::fake(['*' => Http::response(['choices' => [['finish_reason' => 'stop', 'message' => ['content' => json_encode([
+            'title' => 'Starter plan', 'sections' => [['heading' => 'Day 1', 'items' => ['Squat']]], 'note' => 'Stop if it hurts.',
+        ])]]]])]);
+        $client = $this->person('client');
+        AiConsent::create(['client_id' => $client->client->id, 'purpose' => 'smart_ai', 'granted_at' => now()]);
+        $this->actingAs($client)->postJson('/api/v1/client/smart-ai/ask', ['type' => 'workout'])->assertCreated();
+
+        $this->travel(31)->days();
+        $this->getJson('/api/v1/client/smart-ai')->assertOk()->assertJsonPath('access', 'none')->assertJsonPath('can_use', false);
+        $this->postJson('/api/v1/client/smart-ai/ask', ['type' => 'diet'])->assertForbidden()
+            ->assertJsonPath('message', 'Your free Smart AI month has ended. Subscribe to continue.');
+        Http::assertSentCount(1);
+
+        SmartAiSubscription::create(['client_id' => $client->client->id, 'status' => 'active', 'amount_minor' => 100000, 'currency' => 'NPR',
+            'paid_on' => now()->toDateString(), 'proof_path' => 'test.jpg', 'starts_at' => now(), 'expires_at' => now()->addDays(30)]);
+        PlatformSetting::updateOrCreate(['key' => 'smart_ai.paid_plan_limit'], ['value' => '2']);
+        $this->getJson('/api/v1/client/smart-ai')->assertOk()->assertJsonPath('access', 'paid')->assertJsonPath('quotas.plan.limit', 2)
+            ->assertJsonPath('quotas.photo.limit', 90);
+        $this->postJson('/api/v1/client/smart-ai/ask', ['type' => 'diet'])->assertCreated();
+        Http::assertSentCount(2);
     }
 }

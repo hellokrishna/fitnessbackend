@@ -54,6 +54,7 @@ class FitnessWorkspace
             'ai_active_until' => SmartAiSubscription::activeUntil($client->id),
             'ai_pending' => SmartAiSubscription::where('client_id', $client->id)->where('status', 'submitted')->exists(),
             'ai_offered' => PlatformSetting::where('key', 'smart_ai.offered')->value('value') === '1',
+            ...SmartAiAccess::for($client)->payload(),
         ];
     }
 }

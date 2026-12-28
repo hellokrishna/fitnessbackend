@@ -11,6 +11,7 @@ use App\Domain\Ai\Provider;
 use App\Domain\Ai\SafetyGuard;
 use App\Domain\PersonalMeals;
 use App\Domain\PersonalTraining;
+use App\Domain\SmartAiAccess;
 use App\Models\AiConsent;
 use App\Models\ClientProfile;
 use App\Models\Feature;
@@ -31,8 +32,9 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 
 /**
- * Smart AI: a monthly subscription a trainee pays to Nexis. The super admin checks the payment proof by hand
- * and that approval is the only thing that opens the tools. No trainer is needed.
+ * Smart AI: new trainees get a first-month trial with photo, plan and progress limits.
+ * After that, a monthly subscription paid to Nexis opens the tools with the paid limits.
+ * The super admin checks the payment proof by hand. No trainer is needed.
  */
 class SmartAiController extends Controller
 {
@@ -41,8 +43,6 @@ class SmartAiController extends Controller
     private const CURRENCY = 'NPR';
 
     private const DAYS = 30;
-
-    private const MONTHLY_LIMIT = 150;
 
     private const RULES = 'You are a careful fitness assistant for one adult trainee. Never diagnose, treat, prescribe medication, '
         .'promise results, recommend very low energy diets, or encourage training through pain or dangerous symptoms; defer medical '
@@ -72,7 +72,7 @@ class SmartAiController extends Controller
             'instructions' => $this->setting('instructions'),
             'has_qr' => (bool) $this->setting('qr_path'),
             'configured' => $this->provider->configured(),
-        ];
+        ] + SmartAiAccess::settings();
     }
 
     // ---- trainee ----
@@ -80,7 +80,7 @@ class SmartAiController extends Controller
     public function show(Request $request)
     {
         $client = Access::client($request->user());
-        $until = SmartAiSubscription::activeUntil($client->id);
+        $access = SmartAiAccess::for($client);
         $notes = SmartAiNote::where('client_id', $client->id)->latest()->orderByDesc('id');
         $drafts = (clone $notes)->where('type', 'food')->where('status', 'ready')->limit(5)->get();
         $catalog = $drafts->isNotEmpty() ? $this->foodCatalog()->keyBy('id') : collect();
@@ -89,12 +89,10 @@ class SmartAiController extends Controller
             'meals' => 'ai.workout_assistant', 'coach' => 'ai.workout_assistant', 'progress' => 'ai.progress_summary'];
         $disabled = Feature::whereIn('key', array_values($toolFeatures))->where('global_enabled', false)->pluck('key')->all();
 
-        return $this->offer() + [
+        return $this->offer() + $access->payload() + [
             'tools' => array_map(fn ($feature) => ! in_array($feature, $disabled, true), $toolFeatures),
-            'active_until' => $until,
             'consent' => AiConsent::has($client->id, 'smart_ai'),
             'payments' => SmartAiSubscription::where('client_id', $client->id)->latest()->orderByDesc('id')->limit(12)->get(),
-            'used' => $this->used($client->id), 'limit' => self::MONTHLY_LIMIT,
             'notes' => (clone $notes)->where('type', '!=', 'food')->where('status', 'ready')->limit(20)->get(),
             'food_drafts' => $drafts->map(fn ($n) => ['id' => $n->id, 'output' => $n->output, 'cache_hit' => $n->cache_hit,
                 'labels' => (object) $catalog->pluck('name', 'id')->all(), 'catalog' => (object) $catalog->all()]),
@@ -137,23 +135,24 @@ class SmartAiController extends Controller
         return response()->json($sub, 201);
     }
 
-    private function used(string $clientId): int
-    {
-        return SmartAiNote::where('client_id', $clientId)->where('created_at', '>=', now()->startOfMonth())->count();
-    }
-
     /** Checks access, reserves one request, calls the provider and keeps the answer only if it passes the checks. */
     private function run(Request $request, string $type, ?string $question, string $feature, callable $call): SmartAiNote
     {
         $client = Access::client($request->user());
-        abort_unless(SmartAiSubscription::activeUntil($client->id), 403, 'Subscribe to Smart AI to use this.');
+        $access = SmartAiAccess::for($client);
+        if ($blocked = $access->blockedMessage($type)) {
+            abort($blocked[0], $blocked[1]);
+        }
         abort_unless(AiConsent::has($client->id, 'smart_ai'), 403, 'Allow AI to use your details first.');
         abort_unless($this->provider->configured(), 503, 'AI is not set up on this server yet.');
         abort_if(Feature::where('key', $feature)->where('global_enabled', false)->exists(), 403, 'This AI tool is switched off right now.');
 
         $note = DB::transaction(function () use ($client, $type, $question) {
             ClientProfile::whereKey($client->id)->lockForUpdate()->first();
-            abort_if($this->used($client->id) >= self::MONTHLY_LIMIT, 429, 'You have used all AI requests for this month.');
+            $access = SmartAiAccess::for($client);
+            if ($blocked = $access->blockedMessage($type)) {
+                abort($blocked[0], $blocked[1]);
+            }
 
             return SmartAiNote::create(['client_id' => $client->id, 'type' => $type, 'question' => $question, 'status' => 'pending']);
         });
@@ -166,7 +165,7 @@ class SmartAiController extends Controller
             $note->delete();
             throw $e;
         }
-        if (! SmartAiSubscription::activeUntil($client->id) || ! AiConsent::has($client->id, 'smart_ai')
+        if (! SmartAiAccess::for($client)->canUse() || ! AiConsent::has($client->id, 'smart_ai')
             || Feature::where('key', $feature)->where('global_enabled', false)->exists()) {
             $note->delete();
             abort(403, 'Smart AI is no longer available.');
@@ -174,6 +173,11 @@ class SmartAiController extends Controller
         $note->update(['output' => $output, 'status' => 'ready']);
 
         return $note;
+    }
+
+    private function requireAccess(ClientProfile $client): void
+    {
+        abort_unless(SmartAiAccess::for($client)->canUse() && AiConsent::has($client->id, 'smart_ai'), 403, 'Smart AI is not active.');
     }
 
     private function valid(array $output, array $rules): array
@@ -300,7 +304,7 @@ class SmartAiController extends Controller
     public function approveSchedule(Request $request, string $id)
     {
         $client = Access::client($request->user());
-        abort_unless(SmartAiSubscription::activeUntil($client->id) && AiConsent::has($client->id, 'smart_ai'), 403, 'Smart AI is not active.');
+        $this->requireAccess($client);
         abort_if(Feature::where('key', 'ai.smart_rescheduling')->where('global_enabled', false)->exists(), 403);
 
         return DB::transaction(function () use ($client, $id) {
@@ -362,7 +366,7 @@ class SmartAiController extends Controller
     public function approveMealPlan(Request $request, string $id)
     {
         $client = Access::client($request->user());
-        abort_unless(SmartAiSubscription::activeUntil($client->id) && AiConsent::has($client->id, 'smart_ai'), 403, 'Smart AI is not active.');
+        $this->requireAccess($client);
         abort_if(Feature::where('key', 'ai.workout_assistant')->where('global_enabled', false)->exists(), 403);
 
         return DB::transaction(function () use ($request, $client, $id) {
@@ -392,7 +396,7 @@ class SmartAiController extends Controller
 
             return $this->photoCache->draft($client->id, 'smart_ai', self::RULES.FoodMatch::instructions(), ['task' => 'meal photo'], $image,
                 function (array $raw) use ($client) {
-                    abort_unless(SmartAiSubscription::activeUntil($client->id) && $client->user()->where('status', 'active')->exists(), 403, 'Smart AI is no longer available.');
+                    abort_unless(SmartAiAccess::for($client)->canUse() && $client->user()->where('status', 'active')->exists(), 403, 'Smart AI is no longer available.');
                     abort_if(Feature::where('key', 'ai.food_recognition')->where('global_enabled', false)->exists(), 403, 'This AI tool is switched off right now.');
 
                     return $this->valid(FoodMatch::draft($raw, $this->foodCatalog()), $this->foodRules());
@@ -479,10 +483,20 @@ class SmartAiController extends Controller
         $data = $request->validate([
             'price_minor' => 'required|integer|min:100', 'instructions' => 'nullable|string|max:3000', 'offered' => 'required|boolean',
             'qr' => 'nullable|file|mimes:jpg,jpeg,png,webp|max:2048',
+            'trial_days' => 'nullable|integer|between:1,90',
+            'free_photo_limit' => 'nullable|integer|between:0,500', 'free_plan_limit' => 'nullable|integer|between:0,100',
+            'free_progress_limit' => 'nullable|integer|between:0,100',
+            'paid_photo_limit' => 'nullable|integer|between:0,1000', 'paid_plan_limit' => 'nullable|integer|between:0,200',
+            'paid_progress_limit' => 'nullable|integer|between:0,200',
         ]);
         abort_if($data['offered'] && empty($data['instructions']) && ! $request->hasFile('qr') && ! $this->setting('qr_path'), 422,
             'Add payment instructions or a QR code before offering Smart AI.');
         $values = ['price_minor' => $data['price_minor'], 'instructions' => $data['instructions'] ?? null, 'offered' => $data['offered'] ? '1' : '0'];
+        foreach (array_keys(SmartAiAccess::DEFAULTS) as $key) {
+            if (array_key_exists($key, $data) && $data[$key] !== null) {
+                $values[$key] = $data[$key];
+            }
+        }
         if ($request->hasFile('qr')) {
             $values['qr_path'] = $request->file('qr')->store('qr', 'local');
         }
