@@ -54,6 +54,28 @@ class WorkoutBuilderTest extends TestCase
         $this->postJson('/api/v1/trainer/machines', ['name' => 'Hack squat'])->assertUnauthorized();
     }
 
+    public function test_trainer_can_type_and_assign_a_workout_directly_from_a_client_profile(): void
+    {
+        $trainer = $this->trainer('DirectCoach');
+        $rel = $this->client('DirectClient', $trainer);
+        $other = $this->trainer('OtherCoach');
+        $body = ['name' => 'Custom upper body', 'start_date' => now('Asia/Kathmandu')->toDateString(), 'weeks' => 2,
+            'exercises' => [['custom_name' => 'Narrow grip row variation', 'tracking_type' => 'strength', 'equipment' => 'Cable',
+                'sets' => 2, 'reps' => '10', 'load' => 15, 'rest_seconds' => 75, 'notes' => 'Slow movement',
+                'set_targets' => [['reps' => '10', 'load' => 15], ['reps' => '8', 'load' => 20]]]]];
+
+        $url = "/api/v1/trainer/clients/{$rel->id}/custom-workout";
+        $this->actingAs($other->user)->postJson($url, $body)->assertNotFound();
+        $this->assertSame(0, Program::where('trainer_id', $other->id)->count());
+        $this->actingAs($trainer->user)->postJson($url, $body)->assertCreated()->assertJsonPath('name', 'Custom upper body');
+        $workouts = Workout::where('relationship_id', $rel->id)->orderBy('scheduled_date')->get();
+        $this->assertCount(2, $workouts);
+        $this->assertSame('Narrow grip row variation', $workouts[0]->exercises[0]['name']);
+        $this->assertSame(75, $workouts[0]->exercises[0]['rest_seconds']);
+        $this->assertSame(20, $workouts[0]->exercises[0]['set_targets'][1]['load']);
+        $this->assertSame($trainer->id, Exercise::where('name', 'Narrow grip row variation')->firstOrFail()->trainer_id);
+    }
+
     public function test_clients_are_forbidden_from_saving_a_custom_machine(): void
     {
         $this->actingAs($this->user('Ram', 'client'));

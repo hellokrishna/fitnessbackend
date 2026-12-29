@@ -43,6 +43,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::get('clients/{id}/health', [HealthController::class, 'trainerIndex']);
         Route::get('clients/{id}/analytics', [TrainingController::class, 'trainerAnalytics']);
         Route::get('clients/{id}/assignments', [TrainingController::class, 'assignments']);
+        Route::post('clients/{id}/custom-workout', [TrainingController::class, 'assignCustom']);
         Route::post('assignments/{id}', [TrainingController::class, 'assignmentAction']);
         Route::post('builder/programs/{id?}', [TrainingController::class, 'saveProgram']);
         Route::post('programs/{id}/clone', [TrainingController::class, 'cloneProgram']);
@@ -55,6 +56,7 @@ Route::middleware(['auth:sanctum', 'throttle:api'])->group(function () {
         Route::get('meal-templates', [GuidanceController::class, 'index']);
         Route::post('meal-templates/{id?}', [GuidanceController::class, 'save']);
         Route::post('meal-templates/{id}/assign', [GuidanceController::class, 'assign']);
+        Route::post('clients/{id}/custom-diet', [GuidanceController::class, 'assignCustom']);
         Route::delete('meal-templates/{id}', [GuidanceController::class, 'destroy']);
         Route::delete('meal-guidance/{id}', [GuidanceController::class, 'unassign']);
         Route::get('series', [ScheduleController::class, 'series']);

@@ -33,6 +33,37 @@ class PersonalTrainingTest extends TestCase
         return Exercise::create(['name' => 'Goblet squat', 'category' => 'strength', 'tracking_type' => 'strength', 'equipment' => 'Kettlebell', 'status' => 'published']);
     }
 
+    public function test_custom_personal_exercises_keep_set_targets_and_are_reusable_in_a_weekly_routine(): void
+    {
+        $user = $this->trainee();
+        $start = now('Asia/Kathmandu')->toDateString();
+        $exercise = ['custom_name' => 'My incline row', 'tracking_type' => 'strength', 'equipment' => 'Dumbbell',
+            'sets' => 2, 'reps' => 10, 'load' => 10, 'rest_seconds' => 60,
+            'set_targets' => [['reps' => 10, 'load' => 10], ['reps' => 8, 'load' => 12]]];
+        $routine = ['name' => 'Custom week', 'start_date' => $start, 'weeks' => 2, 'request_key' => 'custom-week',
+            'days' => [['offset' => 0, 'title' => 'Custom pull day', 'exercises' => [$exercise]]]];
+
+        $response = $this->actingAs($user)->postJson('/api/v1/client/personal/routines', $routine)->assertCreated()
+            ->assertJsonPath('created', 2)->assertJsonPath('workouts.0.exercises.0.name', 'My incline row')
+            ->assertJsonPath('workouts.0.exercises.0.set_targets.1.reps', '8');
+        $this->assertSame($response->json('workouts.0.exercises.0.exercise_id'), $response->json('workouts.1.exercises.0.exercise_id'));
+        $this->assertSame(12, $response->json('workouts.0.exercises.0.set_targets.1.load'));
+        $this->assertSame(2, Workout::where('client_id', $user->client->id)->count());
+        $this->assertSame(0, Exercise::where('name', 'My incline row')->count());
+        $id = $response->json('workouts.0.id');
+        $this->postJson("/api/v1/client/personal/workouts/$id", ['action' => 'edit', 'day' => ['title' => 'Retitled', 'scheduled_date' => $start, 'exercises' => $response->json('workouts.0.exercises')]])->assertOk()->assertJsonPath('exercises.0.name', 'My incline row');
+    }
+
+    public function test_custom_food_can_be_planned_with_a_meal_name_and_time(): void
+    {
+        $user = $this->trainee();
+        $food = $this->actingAs($user)->postJson('/api/v1/client/foods', ['name' => 'Homemade snack', 'serving_label' => '1 bowl', 'kcal' => 150])->assertCreated()->json('id');
+        $body = ['planned_on' => now('Asia/Kathmandu')->toDateString(), 'meal_type' => 'snack', 'title' => 'Afternoon snack', 'planned_time' => '15:30', 'items' => [['food_id' => $food, 'servings' => 2]]];
+
+        $this->postJson('/api/v1/client/personal/meals', $body)->assertCreated()->assertJsonPath('title', 'Afternoon snack')->assertJsonPath('planned_time', '15:30')->assertJsonPath('items.0.kcal', 300);
+        $this->assertDatabaseHas('personal_meal_plans', ['client_id' => $user->client->id, 'title' => 'Afternoon snack', 'planned_time' => '15:30']);
+    }
+
     public function test_unconnected_trainee_can_plan_log_and_complete_own_workout(): void
     {
         $user = $this->trainee();

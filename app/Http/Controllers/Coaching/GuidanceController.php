@@ -13,6 +13,7 @@ use App\Models\Relationship;
 use App\Models\TrainerProfile;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 /** Trainer meal guidance templates. Assigned copies are snapshots, so later edits never rewrite what a client was given. */
 class GuidanceController extends Controller
@@ -47,7 +48,15 @@ class GuidanceController extends Controller
         $data = $request->validate([
             'name' => 'required|string|max:120', 'description' => 'nullable|string|max:2000',
             'sections' => 'required|array|min:1|max:12',
-            'sections.*.title' => 'required|string|max:80', 'sections.*.guidance' => 'required|string|max:1500',
+            'sections.*.title' => 'required|string|max:80', 'sections.*.guidance' => 'nullable|string|max:1500',
+            'sections.*.time' => 'nullable|date_format:H:i',
+            'sections.*.items' => 'nullable|array|max:15',
+            'sections.*.items.*.name' => 'required|string|max:120',
+            'sections.*.items.*.portion' => 'required|string|max:60',
+            'sections.*.items.*.kcal' => 'nullable|numeric|between:0,5000',
+            'sections.*.items.*.protein_g' => 'nullable|numeric|between:0,500',
+            'sections.*.items.*.carbs_g' => 'nullable|numeric|between:0,1000',
+            'sections.*.items.*.fat_g' => 'nullable|numeric|between:0,500',
             'sections.*.food_ids' => 'nullable|array|max:15', 'sections.*.food_ids.*' => 'string',
         ]);
         $ids = collect($data['sections'])->pluck('food_ids')->flatten()->filter()->unique();
@@ -56,6 +65,8 @@ class GuidanceController extends Controller
             ->get()->keyBy('id');
         abort_if($foods->count() !== $ids->count(), 422, 'A selected food is unavailable.');
         $data['sections'] = array_map(function ($section) use ($foods) {
+            abort_if(empty($section['guidance']) && empty($section['items']) && empty($section['food_ids']), 422, 'Add foods or guidance to each meal.');
+            $section['guidance'] = $section['guidance'] ?? '';
             $section['food_ids'] = array_values($section['food_ids'] ?? []);
             $section['foods'] = array_map(fn ($f) => $foods[$f]->name.' ('.$foods[$f]->serving_label.')', $section['food_ids']);
 
@@ -84,6 +95,18 @@ class GuidanceController extends Controller
         $rel = CoachingScope::trainerClient($request->user(), $data['relationship_id'], self::KEY);
 
         return self::give($request->user(), $template, $rel, $data['note'] ?? null);
+    }
+
+    public function assignCustom(Request $request, string $id)
+    {
+        $rel = CoachingScope::trainerClient($request->user(), $id, self::KEY);
+        $data = $request->validate(['note' => 'nullable|string|max:500']);
+
+        return DB::transaction(function () use ($request, $rel, $data) {
+            $template = $this->save($request);
+
+            return response()->json(self::give($request->user(), $template, $rel, $data['note'] ?? null), 201);
+        });
     }
 
     /** The client gets a snapshot, so later template edits do not change what they were given. */

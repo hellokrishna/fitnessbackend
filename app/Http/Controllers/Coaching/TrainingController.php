@@ -8,10 +8,12 @@ use App\Domain\CoachingScope;
 use App\Http\Controllers\Controller;
 use App\Http\Controllers\TrainerController;
 use App\Models\Assignment;
+use App\Models\Exercise;
 use App\Models\Program;
 use App\Models\Relationship;
 use App\Models\Workout;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
@@ -56,6 +58,48 @@ class TrainingController extends Controller
             'trainer_id' => $trainer->id, 'name' => Str::limit($source->name, 110, '').' (copy)',
             'description' => $source->description, 'progression' => $source->progression, 'days' => $source->days,
         ]);
+    }
+
+    /** Create a typed workout and publish it to this trainee in one transaction. */
+    public function assignCustom(Request $request, string $id)
+    {
+        $rel = CoachingScope::trainerClient($request->user(), $id);
+        $data = $request->validate([
+            'name' => 'required|string|max:100', 'description' => 'nullable|string|max:2000',
+            'start_date' => 'required|date_format:Y-m-d', 'weeks' => 'required|integer|between:1,12',
+            'exercises' => 'required|array|min:1|max:20', 'exercises.*' => 'required|array',
+            'exercises.*.exercise_id' => 'nullable|string|max:64',
+            'exercises.*.custom_name' => 'nullable|string|max:120',
+            'exercises.*.tracking_type' => 'nullable|in:strength,time,distance',
+            'exercises.*.equipment' => 'nullable|string|max:60',
+        ]);
+        $start = Carbon::parse($data['start_date'], $rel->client->timezone);
+        abort_if($start->toDateString() < now($rel->client->timezone)->toDateString() || $start->copy()->addWeeks($data['weeks'] - 1)->gt(now($rel->client->timezone)->addYear()->endOfDay()), 422, 'Choose workout dates within the next year.');
+
+        return DB::transaction(function () use ($request, $rel, $data, $start) {
+            $exercises = array_values($request->input('exercises'));
+            foreach ($exercises as &$exercise) {
+                $name = trim($exercise['custom_name'] ?? '');
+                if ($name !== '') {
+                    abort_if(! empty($exercise['exercise_id']), 422, 'Choose a library exercise or enter a custom name.');
+                    $type = $exercise['tracking_type'] ?? 'strength';
+                    $item = Exercise::firstOrCreate([
+                        'trainer_id' => $rel->trainer_id, 'name' => $name, 'tracking_type' => $type,
+                        'equipment' => $exercise['equipment'] ?? null, 'status' => 'published',
+                    ], ['category' => $type === 'strength' ? 'strength' : ($type === 'time' ? 'cardio' : 'other')]);
+                    $exercise['exercise_id'] = $item->id;
+                }
+                abort_if(empty($exercise['exercise_id']), 422, 'Add an exercise name.');
+            }
+            unset($exercise);
+            $request->merge([
+                'progression' => 'calendar',
+                'days' => array_map(fn ($week) => ['title' => $data['name'], 'day_offset' => $week * 7, 'exercises' => $exercises], range(0, $data['weeks'] - 1)),
+            ]);
+            $program = $this->saveProgram($request)->fresh();
+
+            return response()->json(Coaching::assign($program, $rel, $start), 201);
+        });
     }
 
     public function assignments(Request $request, string $id)

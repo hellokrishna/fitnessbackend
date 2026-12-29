@@ -212,6 +212,21 @@ class CoachingTest extends TestCase
         $this->as($this->trainer())->postJson("/api/v1/trainer/meal-templates/$template/assign", ['relationship_id' => $rel->id])->assertNotFound();
     }
 
+    public function test_trainer_can_assign_a_structured_custom_diet_to_a_trainee(): void
+    {
+        $this->enable();
+        $trainer = $this->trainer();
+        [$client, $rel] = $this->client($trainer);
+        $body = ['name' => 'Custom meal plan', 'sections' => [['title' => 'Breakfast', 'time' => '08:00',
+            'items' => [['name' => 'Homemade oats', 'portion' => '1 bowl', 'kcal' => 230, 'protein_g' => 9]]]]];
+
+        $url = "/api/v1/trainer/clients/{$rel->id}/custom-diet";
+        $this->as($this->trainer())->postJson($url, $body)->assertNotFound();
+        $this->as($trainer)->postJson($url, $body)->assertCreated()->assertJsonPath('snapshot.sections.0.items.0.portion', '1 bowl');
+        $this->as($client)->getJson('/api/v1/client/meal-guidance')->assertOk()->assertJsonPath('0.snapshot.sections.0.time', '08:00')
+            ->assertJsonPath('0.snapshot.sections.0.items.0.name', 'Homemade oats')->assertJsonPath('0.snapshot.sections.0.items.0.kcal', 230);
+    }
+
     public function test_health_records_are_encrypted_consented_and_audited(): void
     {
         $trainer = $this->trainer();

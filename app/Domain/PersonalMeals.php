@@ -20,6 +20,8 @@ class PersonalMeals
             'meals' => 'required|array|min:1|max:28',
             'meals.*.planned_on' => 'required|date_format:Y-m-d',
             'meals.*.meal_type' => 'required|in:breakfast,lunch,dinner,snack,other',
+            'meals.*.title' => 'nullable|string|max:120',
+            'meals.*.planned_time' => 'nullable|date_format:H:i',
             'meals.*.items' => 'required|array|min:1|max:30',
             'meals.*.items.*.food_id' => 'required|string|max:64',
             'meals.*.items.*.servings' => 'required|numeric|between:0.1,50',
@@ -39,7 +41,7 @@ class PersonalMeals
                     'kcal' => $scale($food->kcal), 'protein_g' => $scale($food->protein_g), 'carbs_g' => $scale($food->carbs_g), 'fat_g' => $scale($food->fat_g), 'source' => $food->source];
             }, $meal['items']);
 
-            return ['planned_on' => $meal['planned_on'], 'meal_type' => $meal['meal_type'], 'items' => $items];
+            return ['planned_on' => $meal['planned_on'], 'meal_type' => $meal['meal_type'], 'title' => $meal['title'] ?? null, 'planned_time' => $meal['planned_time'] ?? null, 'items' => $items];
         }, $meals);
     }
 
